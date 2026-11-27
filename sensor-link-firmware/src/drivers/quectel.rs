@@ -3,8 +3,9 @@
 mod apn;
 mod commands;
 mod config;
+mod module;
+mod power;
 mod types;
-mod variant;
 
 use core::{
     fmt::Write as _,
@@ -26,7 +27,7 @@ use static_cell::StaticCell;
 
 use crate::{
     drivers::{quectel::commands::mqtt::urc::MQTTReceive, ATClient},
-    monotonic_time::{delay_ms, FutureTimeout},
+    monotonic_time::{delay_ms, now, FutureTimeout},
     mqtt::{Event, FileError, MqttClient, Will},
     traits::{BaudRateControl, ErrorReport, Split, Suspend, Suspendable},
 };
@@ -35,7 +36,9 @@ use commands::{file::responses::Upload, *};
 use types::*;
 
 pub use config::Config;
-pub use variant::{Eg915, MiniPcie, ModemVariant};
+pub use module::Module;
+#[allow(deprecated)]
+pub use power::{DiscreteEg915, Eg915, MiniPcie, ModemPower, ModemVariant, SlModemSlot};
 
 use self::mqtt::urc::MqttAck;
 
@@ -102,6 +105,18 @@ static CMD_BUF: StaticCell<[u8; CMD_BUF_SIZE]> = StaticCell::new();
 
 pub const DEFAULT_BAUDRATE: u32 = 115200;
 
+/// `AT+QPOWD` is refused for a while after boot (an EC21 accepts it about 9 s
+/// after `RDY`), so it is sent again at this interval until accepted.
+const POWERDOWN_RETRY_MS: u32 = 1_000;
+/// Quectel's limit: cut the supply if `POWERED DOWN` has not come by then,
+/// counted from the first `AT+QPOWD`.
+const POWERDOWN_LIMIT_MS: u32 = 65_000;
+/// This many `AT+QPOWD` in a row without any reply: the module has stopped talking.
+const POWERDOWN_SILENT_ATTEMPTS: u32 = 5;
+/// Wait after `POWERED DOWN` before cutting the supply. Quectel asks 3 s for the
+/// EG91xN; an EC21 stays busy for about 2.5 s after the URC.
+const POWERED_DOWN_SETTLE_MS: u32 = 3_000;
+
 pub struct Credentials {
     pub ca_cert: &'static str,
     pub client_cert: &'static [u8],
@@ -109,7 +124,7 @@ pub struct Credentials {
 }
 
 /// Driver for Quectel EC21/EC25/EG915N modems.
-pub struct Quectel<W: Write, R: Read + ErrorReport + Suspendable, V: ModemVariant, U: Suspend> {
+pub struct Quectel<W: Write, R: Read + ErrorReport + Suspendable, V: ModemPower, U: Suspend> {
     _phantom: PhantomData<R>,
     client: ATClient<'static, W, INGRESS_BUF_SIZE>,
     urc_subscription: UrcSubscription<'static, Urc, URC_CAPACITY, URC_SUBSCRIBERS>,
@@ -124,7 +139,10 @@ pub struct Quectel<W: Write, R: Read + ErrorReport + Suspendable, V: ModemVarian
 
     apn: apn::APN,
 
+    /// The rate the module last answered at
     baudrate_determined: Option<u32>,
+    /// The module found by `ATI`, once identified
+    module: Option<Module>,
 
     credentials: Credentials,
 
@@ -199,7 +217,7 @@ pub struct QuectelBackend<R: Read + ErrorReport + Suspendable> {
 impl<W, R, V, U> Quectel<W, R, V, U>
 where
     W: Write,
-    V: ModemVariant,
+    V: ModemPower,
     R: Read + ErrorReport + Suspendable,
     U: Suspend + BaudRateControl,
 {
@@ -236,12 +254,8 @@ where
                 uart,
                 first_boot: true,
                 apn: apn::FALLBACK,
-                baudrate_determined: if V::TARGET_BAUDRATE.is_none() {
-                    // No negotiation for this variant: stay at the default baudrate
-                    Some(DEFAULT_BAUDRATE)
-                } else {
-                    None
-                },
+                baudrate_determined: None,
+                module: None,
                 credentials,
 
                 packets_missed: false,
@@ -259,29 +273,9 @@ where
         // Turn on modem only if it is not already on
         self.turn_on().await;
 
-        if let Some(baudrate) = self.baudrate_determined {
-            log::debug!(target: "quectel","Set baudrate to {baudrate}");
-            self.uart.set_baud_rate(baudrate);
-            delay_ms(1).await;
-
-            let cmd = general::AT;
-            let _ = self.client.send(&cmd).await;
-            if self.client.send(&cmd).await.is_err() {
-                log::error!(target: "quectel","AT failed");
-                return Err(Error::TimeOut);
-            }
-        } else {
-            let target = V::TARGET_BAUDRATE.unwrap_or(DEFAULT_BAUDRATE);
-            match self.negotiate_baudrate(target, DEFAULT_BAUDRATE).await {
-                Ok(_) => self.baudrate_determined = Some(target),
-                Err(_) => {
-                    log::warn!(target: "quectel","Baudrate not as expected. Back to default");
-                    self.baudrate_determined = Some(DEFAULT_BAUDRATE);
-                    self.uart.set_baud_rate(DEFAULT_BAUDRATE);
-                    return Err(Error::TimeOut);
-                }
-            }
-        }
+        self.find_baudrate().await?;
+        let module = self.identify().await?;
+        self.switch_baudrate(module).await?;
 
         let cmd = general::ATE { value: 0 };
         self.client.send(&cmd).await.map_err(Error::Client)?;
@@ -319,10 +313,10 @@ where
                 // earlier. Other errors are ignored on the same assumption.
                 Err(orig_error) => {
                     if let Error::Client(atat::Error::Timeout) = orig_error {
-                        let mut model = self.modem_model().await;
-                        model.make_ascii_lowercase();
+                        let model = self.modem_model().await;
+                        let module = Module::from_model(&model);
 
-                        if !model.contains(V::MODEL_PREFIX) {
+                        if model.is_empty() || !self.power.accepted().contains(&module) {
                             log::warn!(target: "quectel", "provisioning failed (modem model detected as '{model}')");
                             return Err(orig_error);
                         }
@@ -343,86 +337,88 @@ where
             .await
     }
 
-    async fn negotiate_baudrate(
-        &mut self,
-        target_baudrate: u32,
-        default_baudrate: u32,
-    ) -> Result<(), Error<atat::Error>> {
-        // Try to communicate at the target baudrate
-        log::debug!(target: "quectel","Negotiate baudrate");
-        self.uart.set_baud_rate(target_baudrate);
+    /// The module found by `ATI` at the last power-on
+    pub fn module(&self) -> Option<Module> {
+        self.module
+    }
 
-        delay_ms(1).await;
+    /// Find the rate the module answers at: the last one that worked, the boot
+    /// rate, then every rate an accepted module may have stored.
+    async fn find_baudrate(&mut self) -> Result<u32, Error<atat::Error>> {
+        for rate in module::probe_rates(self.baudrate_determined, self.power.accepted()) {
+            self.uart.set_baud_rate(rate);
+            delay_ms(1).await;
 
-        let cmd = general::AT;
-        // First a dummy command to flush any bit errors
-        let _ = self.client.send(&cmd).await;
+            let cmd = general::AT;
+            // First a dummy command to flush any bit errors
+            let _ = self.client.send(&cmd).await;
+            if self.client.send(&cmd).await.is_ok() {
+                log::debug!(target: "quectel", "Modem answers at {rate} baud");
+                self.baudrate_determined = Some(rate);
+                return Ok(rate);
+            }
+        }
+        log::error!(target: "quectel", "AT failed at every baud rate");
+        self.baudrate_determined = None;
+        Err(Error::TimeOut)
+    }
 
-        if self.client.send(&cmd).await.is_ok() {
-            log::debug!(target: "quectel","Baudrate negotiated to {target_baudrate}");
+    /// Identify the module with `ATI`, and check that this host accepts it.
+    async fn identify(&mut self) -> Result<Module, Error<atat::Error>> {
+        let info = self
+            .client
+            .send(&general::IdentificationInformation)
+            .await
+            .map_err(Error::Client)?;
+        let module = Module::from_model(&info.model);
+        self.module = Some(module);
+
+        if !self.power.accepted().contains(&module) {
+            log::error!(target: "quectel", "Module '{}' is not supported on this host", info.model);
+            return Err(Error::UnsupportedModem);
+        }
+        if module == Module::Other {
+            log::warn!(target: "quectel", "Unknown module '{}': running fallback parameters", info.model);
+        } else {
+            log::info!(target: "quectel", "Module: {} ({module:?})", info.model);
+        }
+        Ok(module)
+    }
+
+    /// Move to the module's target rate, and store it in the module if the
+    /// module keeps it.
+    async fn switch_baudrate(&mut self, module: Module) -> Result<(), Error<atat::Error>> {
+        let params = module.params();
+        let Some(target) = params.target_baudrate else {
             return Ok(());
-        } else {
-            log::warn!(target: "quectel","Baudrate not as expected");
         };
+        if self.baudrate_determined == Some(target) {
+            return Ok(());
+        }
+        let current = self.baudrate_determined.unwrap_or(DEFAULT_BAUDRATE);
 
-        // Maybe modem is still at default baudrate.
-        log::debug!(target: "quectel","Set baudrate to default ({default_baudrate})");
-        self.uart.set_baud_rate(default_baudrate);
-        delay_ms(1).await;
-
-        let cmd = general::AT;
-        // First a dummy command to flush any bit errors
-        let _ = self.client.send(&cmd).await;
-
+        let cmd = general::SetBaudRate { rate: target };
         if self.client.send(&cmd).await.is_ok() {
-            log::debug!(target: "quectel","Baudrate currently {default_baudrate}");
-        } else {
-            log::error!(target: "quectel","Failed to negotiate baudrate");
-            return Err(Error::TimeOut);
-        };
-
-        let cmd = general::SetBaudRate {
-            rate: target_baudrate,
-        };
-        if self.client.send(&cmd).await.is_ok() {
-            log::debug!(target: "quectel","Try setting Baudrate to {target_baudrate}");
-            self.uart.set_baud_rate(target_baudrate);
+            log::debug!(target: "quectel","Try setting Baudrate to {target}");
+            self.uart.set_baud_rate(target);
         }
 
         delay_ms(500).await;
 
         let cmd = general::AT;
-
         // First a dummy command to flush any bit errors
         let _ = self.client.send(&cmd).await;
-
-        // Test if we can parse the response
-        if self.client.send(&cmd).await.is_ok() {
-            // Extra check
-            let cmd = general::GetModelId;
-            let model_id = self.client.send(&cmd).await.map_err(Error::Client)?;
-            log::info!(target: "quectel","ID: {model_id:?}");
-
-            // Verify id.
-            let matches_model = model_id
-                .id
-                .get(..V::MODEL_PREFIX.len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(V::MODEL_PREFIX));
-            if !matches_model {
-                log::error!(target: "quectel","Failed to negotiate baudrate 2");
-                return Err(Error::TimeOut); // TODO Timeout Error is not super correct
-            }
-            log::debug!(target: "quectel","Baudrate negotiated to {target_baudrate}");
-        } else {
-            log::error!(target: "quectel","Failed to negotiate baudrate 1");
+        if self.client.send(&cmd).await.is_err() {
+            log::error!(target: "quectel", "No answer at {target} baud, back to {current}");
+            self.uart.set_baud_rate(current);
+            self.baudrate_determined = None;
             return Err(Error::TimeOut);
-        };
-
-        delay_ms(1).await;
+        }
+        log::debug!(target: "quectel","Baudrate negotiated to {target}");
+        self.baudrate_determined = Some(target);
 
         // Now we're pretty sure the baudrates agree. We can persist the settings
-
-        if V::PERSIST_BAUDRATE {
+        if params.persist_baudrate {
             let cmd = general::StoreBaudrate;
             if let Err(err) = self.client.send(&cmd).await.map_err(Error::Client) {
                 log::error!(target: "quectel","Failed to store baudrate: {err:?}");
@@ -1577,22 +1573,48 @@ where
     /// Note: after this, it is best to construct a new EC25 instance before re-initializing.
     /// There may be residual state that is not properly reset such as in the QuectelBackend..
     pub async fn deinitialize(&mut self) {
-        match self.client.send(&general::PowerDown::new()).await {
-            Ok(_) => {
-                log::debug!(target: "quectel","Send PowerDown OK");
-                match self.await_urc(UrcVariant::ModemOff).await {
-                    Some(Urc::ModemOff) => {
-                        log::debug!(target: "quectel","Modem is off!")
-                    }
-                    _unexpected => {
-                        log::warn!(target: "quectel","Failed to detect modem off:  {:?}", _unexpected)
-                    }
+        // Quectel: after AT+QPOWD send nothing else, wait for POWERED DOWN, then
+        // 3 s more. Cut the supply anyway after 65 s.
+        let started = now();
+        let elapsed_ms = || (now().micros_since(&started) / 1000) as u32;
+
+        let mut silent = 0;
+        let accepted = loop {
+            match self.client.send(&general::PowerDown::new()).await {
+                Ok(_) => break true,
+                Err(atat::Error::Timeout) => silent += 1,
+                Err(e) => {
+                    log::debug!(target: "quectel","PowerDown refused, retrying: {e:?}");
+                    silent = 0;
                 }
             }
-            Err(_) => log::error!(target: "quectel","Send PowerDown Failed"),
-        }
+            if silent >= POWERDOWN_SILENT_ATTEMPTS
+                || elapsed_ms() + POWERDOWN_RETRY_MS > POWERDOWN_LIMIT_MS
+            {
+                break false;
+            }
+            delay_ms(POWERDOWN_RETRY_MS).await;
+        };
 
-        delay_ms(1_000).await;
+        if accepted {
+            log::debug!(target: "quectel","Send PowerDown OK");
+            let remaining_ms = POWERDOWN_LIMIT_MS.saturating_sub(elapsed_ms());
+            match self
+                .inner_await_urc(UrcVariant::ModemOff)
+                .with_timeout_ms(remaining_ms)
+                .await
+            {
+                Some(Urc::ModemOff) => {
+                    log::debug!(target: "quectel","Modem is off!");
+                    delay_ms(POWERED_DOWN_SETTLE_MS).await;
+                }
+                _unexpected => {
+                    log::warn!(target: "quectel","Failed to detect modem off:  {:?}", _unexpected)
+                }
+            }
+        } else {
+            log::error!(target: "quectel","Send PowerDown Failed");
+        }
 
         // Suspend UART before modem power down
         self.uart.suspend();
@@ -1613,12 +1635,17 @@ where
         }
         log::debug!(target: "quectel","Turning on modem...");
 
-        if !V::PERSIST_BAUDRATE {
+        if self
+            .module
+            .is_some_and(|module| !module.params().persist_baudrate)
+        {
             // The modem boots at the default baudrate: renegotiate and
             // listen for the boot URCs at the default rate.
             self.baudrate_determined = None;
-            self.uart.set_baud_rate(DEFAULT_BAUDRATE);
         }
+        // Listen for the boot URCs at the rate the module answered at last
+        self.uart
+            .set_baud_rate(self.baudrate_determined.unwrap_or(DEFAULT_BAUDRATE));
 
         // Power-on pin sequence, including settling delays before resuming UART:
         // we want to be sure the modem is powered before we set TX high.
@@ -1879,7 +1906,7 @@ impl<W, R, V, U> MqttClient for Quectel<W, R, V, U>
 where
     W: Write,
     R: Read + ErrorReport + Suspendable,
-    V: ModemVariant,
+    V: ModemPower,
     U: Suspend + BaudRateControl,
 {
     type ClientError = atat::Error;

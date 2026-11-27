@@ -462,6 +462,7 @@ where
             Err(Error::InvalidSIM)
             | Err(Error::Client(_))
             | Err(Error::TimeOut)
+            | Err(Error::UnsupportedModem)
             | Err(Error::MQTT(_)) => break DisconnectReason::Error,
 
             Err(Error::Serialize) => {

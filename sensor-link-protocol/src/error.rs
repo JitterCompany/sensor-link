@@ -19,6 +19,9 @@ pub enum Error<T: Debug> {
     /// Request timed out.
     TimeOut,
 
+    /// The modem is a model this host does not support.
+    UnsupportedModem,
+
     /// MQTT specific error occurred. Maybe an issue with the broker.
     MQTT(&'static str),
 

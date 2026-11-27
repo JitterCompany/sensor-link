@@ -7,6 +7,23 @@ path. Applications should block such downgrades.
 
 ## Unreleased
 
+- **No downgrade:** the Quectel driver detects the module at runtime (ADR-0002). A host
+  with an SL modem slot now runs the `SL-modem-B-MUXPE mPCIe · EG915N` card next to the
+  EC2x cards. A device with that card must not downgrade to an older sensor-link.
+  - `ModemVariant` is now `ModemPower`: the board's pins and sequence only. `MiniPcie` is
+    now `SlModemSlot`, `Eg915` is now `DiscreteEg915`. The old names stay as deprecated
+    aliases, so applications build unchanged.
+  - After power-on the driver finds the baud rate (last rate, then 115200, then any stored
+    rate), identifies the module with `ATI`, and applies its parameters: EC2x 3 Mbaud
+    stored as before, EG915N 115200. An unknown module on a slot runs at 115200 with a
+    warning. `Quectel::module()` returns the detected module.
+  - `SlModemSlot` keeps `VCC_3V3` off for at least 2 s, also right after MCU start.
+  - Power-off retries `AT+QPOWD` once per second until accepted (an EC21 refuses it for
+    about 9 s after `RDY`), waits 3 s after `POWERED DOWN` instead of 1 s, and cuts the
+    supply after 65 s at most, or after 5 attempts without any reply.
+  - Protocol: new `Error::UnsupportedModem`, returned for a module the host does not
+    accept. Breaking for exhaustive matches on `Error`.
+
 - Protocol: `DeviceInfoV3` has an optional `sim_iccid`. The Quectel driver reads it
   with `AT+QCCID`, so the server no longer depends on a manually entered SIM ID.
   Old servers ignore the field and old firmware omits it. Breaking: struct literals

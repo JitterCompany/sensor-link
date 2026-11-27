@@ -84,10 +84,10 @@ impl CEREG {
 #[at_cmd(
     "I",
     IdentificationInformationResponse,
+    parse = parse_identification,
     value_sep = false,
     termination = "\r"
 )]
-#[allow(dead_code)] // unused command, kept for reference
 pub struct IdentificationInformation;
 
 /// 2.5 Manufacturer identification +CGMI

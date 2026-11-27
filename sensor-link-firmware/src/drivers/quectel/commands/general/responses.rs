@@ -37,9 +37,9 @@ impl CIMIResponse {
 /// EC25
 /// Revision: EC25EFAR06A09M4G
 #[derive(Clone, Debug, AtatResp)]
-#[allow(dead_code)]
 pub struct IdentificationInformationResponse {
-    pub app_ver: Bytes<64>,
+    /// The model line, e.g. `EC21-E` or `EG915N`
+    pub model: String<64>,
 }
 
 /// Manufacturer identification
@@ -64,6 +64,25 @@ pub struct ModelId {
 #[allow(dead_code)]
 pub struct SoftwareVersion {
     pub id: String<64>,
+}
+
+/// The model is the line after the manufacturer, and before `Revision:`. An
+/// `ATI` echo, sent before `ATE0`, is skipped.
+pub fn parse_identification(bytes: &[u8]) -> Result<IdentificationInformationResponse, ()> {
+    let text = core::str::from_utf8(bytes).map_err(|_| ())?;
+    let line = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .find(|l| {
+            !l.eq_ignore_ascii_case("Quectel")
+                && !l.starts_with("Revision")
+                && !l.eq_ignore_ascii_case("ATI")
+        })
+        .ok_or(())?;
+    Ok(IdentificationInformationResponse {
+        model: String::try_from(line).map_err(|_| ())?,
+    })
 }
 
 /// The first non-empty response line as is: serde_at stops an unquoted string
@@ -289,6 +308,30 @@ mod test {
                 .as_str(),
             "EC21-E"
         );
+    }
+
+    // Captured from an EC21-E card
+    #[test]
+    fn identification_model_line() {
+        let reply = b"Quectel\r\nEC21-E\r\nRevision: EC21EFAR08A01M4G\r\n";
+        assert_eq!(
+            parse_identification(reply).unwrap().model.as_str(),
+            "EC21-E"
+        );
+    }
+
+    #[test]
+    fn identification_skips_echo() {
+        let reply = b"ATI\r\nQuectel\r\nEG915N\r\nRevision: EG915NEAAGR03A08M08\r\n";
+        assert_eq!(
+            parse_identification(reply).unwrap().model.as_str(),
+            "EG915N"
+        );
+    }
+
+    #[test]
+    fn identification_without_model_is_an_error() {
+        assert!(parse_identification(b"Quectel\r\nRevision: X\r\n").is_err());
     }
 
     #[test]

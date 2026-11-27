@@ -116,6 +116,8 @@ const POWERDOWN_SILENT_ATTEMPTS: u32 = 5;
 /// Wait after `POWERED DOWN` before cutting the supply. Quectel asks 3 s for the
 /// EG91xN; an EC21 stays busy for about 2.5 s after the URC.
 const POWERED_DOWN_SETTLE_MS: u32 = 3_000;
+/// After the module answered during boot: how long its RDY may still be in flight
+const RDY_DRAIN_MS: u32 = 500;
 
 pub struct Credentials {
     pub ca_cert: &'static str,
@@ -271,9 +273,21 @@ where
 
     pub async fn initialize(&mut self) -> Result<(), Error<atat::Error>> {
         // Turn on modem only if it is not already on
-        self.turn_on().await;
+        let booting = self.turn_on().await;
 
-        self.find_baudrate().await?;
+        let boot_timeout_ms = if booting {
+            UrcVariant::ModemReady.timeout()
+        } else {
+            0
+        };
+        self.find_baudrate(boot_timeout_ms).await?;
+        if booting {
+            // RDY came at the rate the module answers at, or was lost at another rate
+            let _ = self
+                .inner_await_urc(UrcVariant::ModemReady)
+                .with_timeout_ms(RDY_DRAIN_MS)
+                .await;
+        }
         let module = self.identify().await?;
         self.switch_baudrate(module).await?;
 
@@ -343,19 +357,27 @@ where
     }
 
     /// Find the rate the module answers at: the last one that worked, the boot
-    /// rate, then every rate an accepted module may have stored.
-    async fn find_baudrate(&mut self) -> Result<u32, Error<atat::Error>> {
-        for rate in module::probe_rates(self.baudrate_determined, self.power.accepted()) {
-            self.uart.set_baud_rate(rate);
-            delay_ms(1).await;
+    /// rate, then every rate an accepted module may have stored. Keeps trying
+    /// for `boot_timeout_ms`, so a booting module is found at whatever rate it
+    /// boots at, without relying on its RDY at a guessed rate.
+    async fn find_baudrate(&mut self, boot_timeout_ms: u32) -> Result<u32, Error<atat::Error>> {
+        let started = now();
+        let rates = module::probe_rates(self.baudrate_determined, self.power.accepted());
+        loop {
+            for &rate in &rates {
+                self.uart.set_baud_rate(rate);
+                delay_ms(1).await;
 
-            let cmd = general::AT;
-            // First a dummy command to flush any bit errors
-            let _ = self.client.send(&cmd).await;
-            if self.client.send(&cmd).await.is_ok() {
-                log::debug!(target: "quectel", "Modem answers at {rate} baud");
-                self.baudrate_determined = Some(rate);
-                return Ok(rate);
+                let cmd = general::AT;
+                // The first answer can carry bit errors from the rate switch: confirm it
+                if self.client.send(&cmd).await.is_ok() && self.client.send(&cmd).await.is_ok() {
+                    log::debug!(target: "quectel", "Modem answers at {rate} baud");
+                    self.baudrate_determined = Some(rate);
+                    return Ok(rate);
+                }
+            }
+            if now().micros_since(&started) / 1000 >= u64::from(boot_timeout_ms) {
+                break;
             }
         }
         log::error!(target: "quectel", "AT failed at every baud rate");
@@ -1627,11 +1649,12 @@ where
         while self.unexpected_urc_queue.dequeue().is_some() {}
     }
 
-    async fn turn_on(&mut self) {
+    /// Power the modem on, unless it is on already. True if it is booting now.
+    async fn turn_on(&mut self) -> bool {
         // Already turned on? Make sure uart is resumend and skip the rest
         if self.power.is_powered() {
             self.uart.resume();
-            return;
+            return false;
         }
         log::debug!(target: "quectel","Turning on modem...");
 
@@ -1655,16 +1678,7 @@ where
         self.power.power_on().await;
         self.uart.resume();
 
-        // If we hit the timeout or receive unexpected URC data, the modem was probably already on?
-        // This parsing could be made stricter if we don't support the devkit..
-        match self.await_urc(UrcVariant::ModemReady).await {
-            Some(Urc::ModemReady) => {
-                log::debug!(target: "quectel","Modem is on");
-            }
-            _unexpected => {
-                log::debug!(target: "quectel","Got {:?}, modem is probably (still?) on?", _unexpected)
-            }
-        }
+        true
     }
 
     async fn setup_tls(&mut self) -> Result<(), Error<atat::Error>> {

@@ -43,9 +43,20 @@ enum State {
     },
     Measuring(Variant),
     /// Probing or reading failed. The bus is suspended until `retry` expires.
+    /// `variant` is `None` when the failure came before identifying it.
     Failed {
+        variant: Option<Variant>,
         retry: Timeout,
     },
+}
+
+/// Failed for what `variant` measures, Missing for the rest. Every channel
+/// fails when the variant is not known.
+fn failed(variant: Option<Variant>) -> [Reading; CHANNELS.len()] {
+    CHANNELS.map(|(_, q)| match variant {
+        Some(v) if !v.measures(q) => Reading::Missing,
+        _ => Reading::Failed,
+    })
 }
 
 pub struct AirQuality {
@@ -79,7 +90,7 @@ impl AirQuality {
                     let variant = *variant;
                     match self.sensor.start_measurement().await {
                         Ok(()) => self.state = State::Measuring(variant),
-                        Err(err) => self.fail("start", err),
+                        Err(err) => self.fail("start", Some(variant), err),
                     }
                 }
                 CHANNELS.map(|_| Reading::Missing)
@@ -91,22 +102,17 @@ impl AirQuality {
                         CHANNELS.map(|(_, q)| m.get(q).map_or(Reading::Missing, Reading::Value))
                     }
                     Err(err) => {
-                        self.fail("read", err);
-                        CHANNELS.map(|(_, q)| {
-                            if variant.measures(q) {
-                                Reading::Failed
-                            } else {
-                                Reading::Missing
-                            }
-                        })
+                        self.fail("read", Some(variant), err);
+                        failed(Some(variant))
                     }
                 }
             }
-            State::Failed { retry } => {
+            State::Failed { variant, retry } => {
+                let readings = failed(*variant);
                 if retry.is_expired() {
                     self.state = State::Absent;
                 }
-                CHANNELS.map(|_| Reading::Failed)
+                readings
             }
         }
     }
@@ -126,7 +132,7 @@ impl AirQuality {
                 self.sensor.i2c().suspend();
                 return;
             }
-            Err(err) => return self.fail("identify", err),
+            Err(err) => return self.fail("identify", None, err),
         };
         log::info!(target: "air", "Found {}", variant.product_name());
 
@@ -141,15 +147,15 @@ impl AirQuality {
                 restart.set_ms(sen6x::STOP_TIME_MS);
                 self.state = State::Restarting { variant, restart };
             }
-            Err(err) => self.fail("stop", err),
+            Err(err) => self.fail("stop", Some(variant), err),
         }
     }
 
-    fn fail(&mut self, step: &str, err: Error) {
+    fn fail(&mut self, step: &str, variant: Option<Variant>, err: Error) {
         log::warn!(target: "air", "SEN6x {step} failed: {err:?}");
         self.sensor.i2c().suspend();
         let mut retry = monotonic_time::timeout();
         retry.set_ms(RETRY_MS);
-        self.state = State::Failed { retry };
+        self.state = State::Failed { variant, retry };
     }
 }

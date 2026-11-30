@@ -80,6 +80,25 @@ pub enum Quantity {
     Co2,
 }
 
+impl Quantity {
+    /// Every quantity, in declaration order: `ALL[q as usize] == q`
+    pub const ALL: [Self; 10] = [
+        Self::Pm1,
+        Self::Pm2_5,
+        Self::Pm4,
+        Self::Pm10,
+        Self::Humidity,
+        Self::Temperature,
+        Self::VocIndex,
+        Self::NoxIndex,
+        Self::Hcho,
+        Self::Co2,
+    ];
+}
+
+/// The number of [`Quantity`] variants, and the most data words a response has
+pub const N_QUANTITIES: usize = Quantity::ALL.len();
+
 /// How a quantity is encoded in a data word
 #[derive(Debug, Clone, Copy)]
 enum Encoding {
@@ -223,7 +242,7 @@ impl Variant {
 /// measurement start, see the datasheet per quantity).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Measurement {
-    values: [Option<f32>; 10],
+    values: [Option<f32>; N_QUANTITIES],
 }
 
 impl Measurement {
@@ -232,7 +251,7 @@ impl Measurement {
     }
 
     fn decode(variant: Variant, words: &[u16]) -> Self {
-        let mut values = [None; 10];
+        let mut values = [None; N_QUANTITIES];
         for ((quantity, encoding), word) in variant.fields().iter().zip(words) {
             values[*quantity as usize] = encoding.decode(*word);
         }
@@ -348,7 +367,7 @@ impl<I: I2c> Sen6x<I> {
         let bytes = self
             .read(variant.read_values_cmd(), fields.len(), &mut buf)
             .await?;
-        let mut words = [0u16; 10];
+        let mut words = [0u16; N_QUANTITIES];
         for (word, chunk) in words.iter_mut().zip(bytes.as_chunks::<2>().0) {
             *word = u16::from_be_bytes(*chunk);
         }
@@ -399,6 +418,15 @@ mod tests {
         assert_eq!(m.get(Quantity::NoxIndex), Some(1.0));
         assert_eq!(m.get(Quantity::Hcho), None);
         assert_eq!(m.get(Quantity::Co2), None);
+    }
+
+    #[test]
+    fn quantity_index_matches_all() {
+        for (i, q) in Quantity::ALL.into_iter().enumerate() {
+            assert_eq!(q as usize, i);
+        }
+        let longest = Variant::ALL.map(|v| v.fields().len()).into_iter().max();
+        assert_eq!(longest, Some(N_QUANTITIES));
     }
 
     #[test]

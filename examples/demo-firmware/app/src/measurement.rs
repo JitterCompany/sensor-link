@@ -66,12 +66,6 @@ pub enum Reading {
     Failed,
 }
 
-impl From<Option<f32>> for Reading {
-    fn from(value: Option<f32>) -> Self {
-        value.map_or(Reading::Failed, Reading::Value)
-    }
-}
-
 pub async fn measurement_task(
     cancel_token: &mut CancelRx,
     data_channel: &mut MeasurementsTx,
@@ -217,7 +211,7 @@ impl Task {
         // A batch is as long as the sensor's interval: one reading, held
         const _: () =
             assert!(N_SAMPLES as u32 * SLOT_PERIOD_US as u32 / 1000 == SAMPLE_INTERVAL_MS);
-        let air = sensors.air_quality.read().await;
+        let mut air = [Reading::Missing; air_quality::CHANNELS.len()];
 
         let mut status_changed = false;
         for slot in 0..N_SAMPLES {
@@ -237,7 +231,7 @@ impl Task {
                 &mut data,
                 DemoChannel::BoardTemperature,
                 slot,
-                temperature.into(),
+                temperature.map_or(Reading::Failed, Reading::Value),
             );
 
             let power = match sensors.charger.access().await.measure_power().await {
@@ -252,9 +246,15 @@ impl Task {
                 }
             };
             for (i, ch) in CHARGER_CHANNELS.into_iter().enumerate() {
-                status_changed |= self.record(&mut data, ch, slot, power.map(|p| p[i]).into());
+                let reading = power.map_or(Reading::Failed, |p| Reading::Value(p[i]));
+                status_changed |= self.record(&mut data, ch, slot, reading);
             }
 
+            // After the other channels: the read takes up to ~170 ms, which
+            // must not shift their slot-0 sample
+            if slot == 0 {
+                air = sensors.air_quality.read().await;
+            }
             for ((ch, _), reading) in air_quality::CHANNELS.into_iter().zip(air) {
                 status_changed |= self.record(&mut data, ch, slot, reading);
             }

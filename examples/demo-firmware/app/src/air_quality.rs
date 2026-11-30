@@ -1,7 +1,8 @@
 //! The optional SEN6x air quality sensor on the SL23 connector.
 //!
 //! Whether a module is fitted shows from the I2C pull-ups, which SL23 puts on
-//! the module. Without them the channels report nothing. With them the sensor
+//! the module, or with the MCU's own pull-ups on, from the sensor answering.
+//! Without a sensor the channels report nothing. With them the sensor
 //! is identified, started and read, and a sensor that stops answering is
 //! probed again.
 
@@ -68,7 +69,7 @@ impl AirQuality {
     pub async fn read(&mut self) -> [Reading; CHANNELS.len()] {
         match &mut self.state {
             State::Absent => {
-                if self.sensor.i2c().lines_pulled_up() {
+                if hardware::SL23_I2C_HOST_PULLUPS || self.sensor.i2c().lines_pulled_up() {
                     self.probe().await;
                 }
                 CHANNELS.map(|_| Reading::Missing)
@@ -118,6 +119,13 @@ impl AirQuality {
 
         let variant = match self.sensor.variant().await {
             Ok(variant) => variant,
+            // With host pull-ups, nothing answering is how an absent sensor shows
+            Err(sen6x::Error::I2c(hardware::i2c::Error::Nack))
+                if hardware::SL23_I2C_HOST_PULLUPS =>
+            {
+                self.sensor.i2c().suspend();
+                return;
+            }
             Err(err) => return self.fail("identify", err),
         };
         log::info!(target: "air", "Found {}", variant.product_name());

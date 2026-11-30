@@ -81,6 +81,10 @@ const SIC473_PG_TIMEOUT_MS: u32 = 50;
 /// 5V5 reaches 5.50 V within 4 ms after PG rising (measured); 10 ms is margin.
 const SIC473_SETTLING_MS: u32 = 10;
 
+/// Whether the SL23 I2C lines have the MCU's internal pull-ups (feature
+/// `sl23-i2c-internal-pullups`). They then mask [`I2C::lines_pulled_up`].
+pub const SL23_I2C_HOST_PULLUPS: bool = cfg!(feature = "sl23-i2c-internal-pullups");
+
 /// The two LED pairs. All four are active high: the MCU drives the anode.
 pub struct Leds {
     /// `test_led_modem_ok`, beside the mPCIe slot. On v0 it reaches the UI
@@ -454,6 +458,9 @@ impl<T: MonotonicTime> Board<T> {
             let [scl, sda] = [PinN::P8, PinN::P9].map(|n| {
                 let mut pin = Pin::new(Port::B, n, PinMode::Input);
                 pin.set_output_type(crate::gpio::OutputType::OpenDrain);
+                if SL23_I2C_HOST_PULLUPS {
+                    pin.set_pullup(gpio::PullupConfig::Pullup);
+                }
                 pin.mode(PinMode::Alt(4));
                 pin
             });

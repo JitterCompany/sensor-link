@@ -6,7 +6,7 @@ use tokio::sync::{mpsc, Mutex};
 
 pub enum DemoProcessingIn {
     Common(sensor_link_mqtt::ProcessingIn),
-    Data(Data),
+    Data(Box<Data>),
 }
 
 impl From<sensor_link_mqtt::ProcessingIn> for DemoProcessingIn {

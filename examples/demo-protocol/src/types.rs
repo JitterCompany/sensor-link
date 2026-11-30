@@ -17,11 +17,48 @@ pub enum DemoChannel {
     Ibus,
     /// System rail voltage, V
     Vsys,
+    // From here on: an optional SEN6x air quality sensor on the SL23
+    // connector. Each variant measures a subset of these channels.
+    /// Mass concentration PM1.0, µg/m³
+    Pm1,
+    /// Mass concentration PM2.5, µg/m³
+    Pm2_5,
+    /// Mass concentration PM4.0, µg/m³
+    Pm4,
+    /// Mass concentration PM10, µg/m³
+    Pm10,
+    /// Ambient relative humidity, %
+    Humidity,
+    /// Ambient temperature, °C
+    AmbientTemperature,
+    /// VOC index, 1 to 500
+    VocIndex,
+    /// NOx index, 1 to 500
+    NoxIndex,
+    /// CO2, ppm
+    Co2,
+    /// Formaldehyde, ppb
+    Hcho,
 }
 
 impl DemoChannel {
     /// All channels in stream order
-    pub const ALL: [Self; 4] = [Self::BoardTemperature, Self::Vbus, Self::Ibus, Self::Vsys];
+    pub const ALL: [Self; 14] = [
+        Self::BoardTemperature,
+        Self::Vbus,
+        Self::Ibus,
+        Self::Vsys,
+        Self::Pm1,
+        Self::Pm2_5,
+        Self::Pm4,
+        Self::Pm10,
+        Self::Humidity,
+        Self::AmbientTemperature,
+        Self::VocIndex,
+        Self::NoxIndex,
+        Self::Co2,
+        Self::Hcho,
+    ];
 
     pub const fn index(self) -> usize {
         self as usize
@@ -32,6 +69,16 @@ impl DemoChannel {
         match self {
             Self::BoardTemperature => SensorType::BoardTemperature,
             Self::Vbus | Self::Ibus | Self::Vsys => SensorType::Charger,
+            Self::Pm1
+            | Self::Pm2_5
+            | Self::Pm4
+            | Self::Pm10
+            | Self::Humidity
+            | Self::AmbientTemperature
+            | Self::VocIndex
+            | Self::NoxIndex
+            | Self::Co2
+            | Self::Hcho => SensorType::Sen6x,
         }
     }
 }
@@ -53,6 +100,8 @@ pub enum SensorType {
     BoardTemperature,
     /// ADC of the battery charger
     Charger,
+    /// Sensirion SEN6x air quality sensor on the SL23 connector
+    Sen6x,
 }
 
 #[cfg(test)]

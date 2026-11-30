@@ -18,5 +18,15 @@ pub fn parse_data(bytes: &[u8]) -> Result<Data, Error> {
         vbus: ch(Ch::Vbus),
         ibus: ch(Ch::Ibus),
         vsys: ch(Ch::Vsys),
+        pm1: ch(Ch::Pm1),
+        pm2_5: ch(Ch::Pm2_5),
+        pm4: ch(Ch::Pm4),
+        pm10: ch(Ch::Pm10),
+        humidity: ch(Ch::Humidity),
+        ambient_temperature: ch(Ch::AmbientTemperature),
+        voc_index: ch(Ch::VocIndex),
+        nox_index: ch(Ch::NoxIndex),
+        co2: ch(Ch::Co2),
+        hcho: ch(Ch::Hcho),
     })
 }

@@ -1,9 +1,11 @@
 //! Measurement task.
 //!
-//! Samples the four demo channels in fixed 250 ms slots: the board temperature
+//! Samples the demo channels in fixed 250 ms slots: the board temperature
 //! through the internal ADC, and the charger's input bus voltage and current
-//! and its system rail voltage through its own ADC over I2C. `Samples` batches
-//! are sent over the session channel.
+//! and its system rail voltage through its own ADC over I2C. An air quality
+//! sensor on the SL23 connector, if fitted, is read once per batch: it makes
+//! new values once a second. `Samples` batches are sent over the session
+//! channel.
 
 use demo_firmware_core::{
     demo_protocol::{
@@ -25,11 +27,15 @@ use demo_firmware_core::{
         signal, DebouncedChannelStatus, LatestValueReceiveChannel, SendChannel,
     },
     monotonic_time::{self, FutureTimeout as _, MonotonicInstant},
+    sen6x::SAMPLE_INTERVAL_MS,
     sync::session_channel::traits::SessionSender as _,
     traits::Arbiter as _,
 };
 
-use crate::{BoardAdc, CancelRx, ChargerArbiter, EventTx, MeasurementsTx, SignalTx};
+use crate::{
+    air_quality::{self, AirQuality},
+    BoardAdc, CancelRx, ChargerArbiter, EventTx, MeasurementsTx, SignalTx,
+};
 
 /// FS of channel samples
 pub const FS: u32 = 4;
@@ -47,12 +53,29 @@ const _: () = assert!(FS == INPUT_FS.value() as u32);
 pub struct Sensors {
     pub adc: &'static BoardAdc,
     pub charger: &'static ChargerArbiter,
+    /// Owned here, so it stays started between measurement sessions
+    pub air_quality: AirQuality,
+}
+
+/// The outcome of sampling one channel
+#[derive(Debug, Clone, Copy)]
+pub enum Reading {
+    Value(f32),
+    /// No sensor, or the sensor has no value yet: not an error
+    Missing,
+    Failed,
+}
+
+impl From<Option<f32>> for Reading {
+    fn from(value: Option<f32>) -> Self {
+        value.map_or(Reading::Failed, Reading::Value)
+    }
 }
 
 pub async fn measurement_task(
     cancel_token: &mut CancelRx,
     data_channel: &mut MeasurementsTx,
-    sensors: &Sensors,
+    sensors: &mut Sensors,
     signal_sender: &mut SignalTx,
     event_sender: &mut EventTx,
 ) {
@@ -153,16 +176,20 @@ impl Task {
         data: &mut Samples,
         ch: DemoChannel,
         slot: usize,
-        value: Option<f32>,
+        reading: Reading,
     ) -> bool {
-        let status = match value {
-            Some(value) => {
+        let status = match reading {
+            Reading::Value(value) => {
                 if let Some(samples) = data.ch[ch.index()].as_mut() {
                     samples[slot] = value;
                 }
                 ChannelStatus::Ok(ch.sensor())
             }
-            None => {
+            Reading::Missing => {
+                data.ch[ch.index()] = None;
+                ChannelStatus::Nothing
+            }
+            Reading::Failed => {
                 data.ch[ch.index()] = None;
                 ChannelStatus::Error(ChannelError::Faulty)
             }
@@ -176,7 +203,7 @@ impl Task {
     /// channel status. A failing sensor only fails its own channels.
     async fn do_measurements(
         &mut self,
-        sensors: &Sensors,
+        sensors: &mut Sensors,
         signal_sender: &mut SignalTx,
     ) -> Samples {
         // Wait for the first slot of this batch before timestamping it.
@@ -186,6 +213,11 @@ impl Task {
             t: time::timestamp_or_default_us(),
             ch: [Some([0.0; N_SAMPLES]); DEMO_N_CH],
         };
+
+        // A batch is as long as the sensor's interval: one reading, held
+        const _: () =
+            assert!(N_SAMPLES as u32 * SLOT_PERIOD_US as u32 / 1000 == SAMPLE_INTERVAL_MS);
+        let air = sensors.air_quality.read().await;
 
         let mut status_changed = false;
         for slot in 0..N_SAMPLES {
@@ -201,8 +233,12 @@ impl Task {
                     None
                 }
             };
-            status_changed |=
-                self.record(&mut data, DemoChannel::BoardTemperature, slot, temperature);
+            status_changed |= self.record(
+                &mut data,
+                DemoChannel::BoardTemperature,
+                slot,
+                temperature.into(),
+            );
 
             let power = match sensors.charger.access().await.measure_power().await {
                 Ok(m) => Some([
@@ -216,7 +252,11 @@ impl Task {
                 }
             };
             for (i, ch) in CHARGER_CHANNELS.into_iter().enumerate() {
-                status_changed |= self.record(&mut data, ch, slot, power.map(|p| p[i]));
+                status_changed |= self.record(&mut data, ch, slot, power.map(|p| p[i]).into());
+            }
+
+            for ((ch, _), reading) in air_quality::CHANNELS.into_iter().zip(air) {
+                status_changed |= self.record(&mut data, ch, slot, reading);
             }
         }
 

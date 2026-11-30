@@ -23,7 +23,7 @@ use diesel_async::{
 use diesel_migrations::MigrationHarness;
 use sensor_link_server_core::{
     device::{Command, Device, DeviceExt, DeviceFieldType, DeviceQuery},
-    event::{Comment, EventQuery, EventType, EventsWithStats, NewEvent, SendStatus},
+    event::{Comment, EventQuery, EventType, EventsWithStats, NewEvent, SendStatus, SmsProvider},
     sensor_server_log::SensorServerLog,
     store_traits::{
         DataStoreError, DeviceStore, EventStore, FirmwareStore, Result, TransactionDataStore,
@@ -948,6 +948,19 @@ impl EventStore for TimescaleDb {
             event_id,
             event_code,
             event_type
+        );
+        Ok(())
+    }
+
+    async fn event_set_sms_provider(
+        &self,
+        event_id: &DataStoreId,
+        provider: SmsProvider,
+    ) -> anyhow::Result<()> {
+        tracing::error!(
+            "[Not implemented!] Setting SMS provider for event: {} to {:?}",
+            event_id,
+            provider
         );
         Ok(())
     }

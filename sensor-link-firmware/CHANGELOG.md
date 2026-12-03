@@ -13,9 +13,11 @@ path. Applications should block such downgrades.
   - `ModemVariant` is now `ModemPower`: the board's pins and sequence only. `MiniPcie` is
     now `SlModemSlot`, `Eg915` is now `DiscreteEg915`. The old names stay as deprecated
     aliases, so applications build unchanged.
-  - After power-on the driver finds the baud rate (last rate, then 115200, then any stored
-    rate), identifies the module with `ATI`, and applies its parameters: EC2x 3 Mbaud
-    stored as before, EG915N 115200. An unknown module on a slot runs at 115200 with a
+  - After power-on the driver polls `AT` at the last rate, then 115200, 921600 and 3000000
+    (one fixed set for every module), identifies the module with `ATI`, then switches to
+    the fastest rate the module supports: EC2x 3 Mbaud, EG915N 921600. The new rate is
+    stored with `AT&W` only after it answered `AT` and `ATI`. A rate that fails is
+    skipped until the MCU restarts. An unknown module on a slot stays at 115200 with a
     warning. `Quectel::module()` returns the detected module.
   - `SlModemSlot` keeps `VCC_3V3` off for at least 2 s, also right after MCU start.
   - Power-off retries `AT+QPOWD` once per second until accepted (an EC21 refuses it for

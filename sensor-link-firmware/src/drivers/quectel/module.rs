@@ -16,12 +16,15 @@ pub enum Module {
     Other,
 }
 
+/// The baud rates the driver uses, on every module and host, slowest first. The
+/// SL modem spec: 115200 and 921600, optionally 3000000. A fixed set keeps finding
+/// the rate short.
+pub(crate) const BAUDRATES: [u32; 3] = [DEFAULT_BAUDRATE, 921_600, 3_000_000];
+
 /// What the driver does differently per module. Facts of the module, not of the host.
 pub(crate) struct ModuleParams {
-    /// `Some(rate)`: switch to this rate with `AT+IPR`. `None`: stay at the boot rate.
-    pub target_baudrate: Option<u32>,
-    /// Store the target rate with `AT&W`, so the module boots at it.
-    pub persist_baudrate: bool,
+    /// The fastest rate of [`BAUDRATES`] the module supports
+    pub max_baudrate: u32,
 }
 
 impl Module {
@@ -54,31 +57,35 @@ impl Module {
     pub(crate) const fn params(self) -> ModuleParams {
         match self {
             Module::Ec21 | Module::Ec25 => ModuleParams {
-                target_baudrate: Some(3_000_000),
-                persist_baudrate: true,
+                max_baudrate: 3_000_000,
             },
-            // 1 Mbaud failed on a test host. 921600 and a stored rate are measured in #69.
+            // The EG91xN AT manual: 921600. Other documents name 1 Mbaud, which
+            // failed on a test host.
             Module::Eg915n => ModuleParams {
-                target_baudrate: None,
-                persist_baudrate: false,
+                max_baudrate: 921_600,
             },
             Module::Other => ModuleParams {
-                target_baudrate: None,
-                persist_baudrate: false,
+                max_baudrate: DEFAULT_BAUDRATE,
             },
         }
     }
+
+    /// The fastest rate to switch to: within the module's maximum, and not one
+    /// that failed before.
+    pub(crate) fn best_baudrate(self, failed: &[u32]) -> u32 {
+        BAUDRATES
+            .iter()
+            .rev()
+            .copied()
+            .find(|rate| *rate <= self.params().max_baudrate && !failed.contains(rate))
+            .unwrap_or(DEFAULT_BAUDRATE)
+    }
 }
 
-/// Baud rates to probe, in order: the last one that worked, the boot rate, then
-/// every rate an accepted module may have stored.
-pub(crate) fn probe_rates(last: Option<u32>, accepted: &[Module]) -> Vec<u32, 4> {
+/// Baud rates to probe, in order: the last one that worked, then [`BAUDRATES`].
+pub(crate) fn probe_rates(last: Option<u32>) -> Vec<u32, 4> {
     let mut rates = Vec::new();
-    let stored = accepted
-        .iter()
-        .filter(|module| module.params().persist_baudrate)
-        .filter_map(|module| module.params().target_baudrate);
-    for rate in last.into_iter().chain([DEFAULT_BAUDRATE]).chain(stored) {
+    for rate in last.into_iter().chain(BAUDRATES) {
         if !rates.contains(&rate) {
             let _ = rates.push(rate);
         }
@@ -103,16 +110,24 @@ mod test {
     #[test]
     fn probe_rates_last_first_and_unique() {
         assert_eq!(
-            probe_rates(Some(3_000_000), Module::ANY).as_slice(),
-            &[3_000_000, DEFAULT_BAUDRATE]
+            probe_rates(Some(3_000_000)).as_slice(),
+            &[3_000_000, DEFAULT_BAUDRATE, 921_600]
         );
         assert_eq!(
-            probe_rates(None, Module::ANY).as_slice(),
-            &[DEFAULT_BAUDRATE, 3_000_000]
+            probe_rates(None).as_slice(),
+            &[DEFAULT_BAUDRATE, 921_600, 3_000_000]
         );
+    }
+
+    #[test]
+    fn best_baudrate_within_max_and_skips_failed() {
+        assert_eq!(Module::Ec21.best_baudrate(&[]), 3_000_000);
+        assert_eq!(Module::Ec21.best_baudrate(&[3_000_000]), 921_600);
         assert_eq!(
-            probe_rates(None, &[Module::Eg915n]).as_slice(),
-            &[DEFAULT_BAUDRATE]
+            Module::Ec21.best_baudrate(&[3_000_000, 921_600]),
+            DEFAULT_BAUDRATE
         );
+        assert_eq!(Module::Eg915n.best_baudrate(&[]), 921_600);
+        assert_eq!(Module::Other.best_baudrate(&[]), DEFAULT_BAUDRATE);
     }
 }

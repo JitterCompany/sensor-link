@@ -145,6 +145,8 @@ pub struct Quectel<W: Write, R: Read + ErrorReport + Suspendable, V: ModemPower,
     baudrate_determined: Option<u32>,
     /// The module found by `ATI`, once identified
     module: Option<Module>,
+    /// Rates that could not be proven since the MCU started
+    failed_baudrates: Vec<u32, 3>,
 
     credentials: Credentials,
 
@@ -258,6 +260,7 @@ where
                 apn: apn::FALLBACK,
                 baudrate_determined: None,
                 module: None,
+                failed_baudrates: Vec::new(),
                 credentials,
 
                 packets_missed: false,
@@ -356,13 +359,13 @@ where
         self.module
     }
 
-    /// Find the rate the module answers at: the last one that worked, the boot
-    /// rate, then every rate an accepted module may have stored. Keeps trying
+    /// Find the rate the module answers at: the last one that worked, then every
+    /// rate of the fixed set. Keeps trying
     /// for `boot_timeout_ms`, so a booting module is found at whatever rate it
     /// boots at, without relying on its RDY at a guessed rate.
     async fn find_baudrate(&mut self, boot_timeout_ms: u32) -> Result<u32, Error<atat::Error>> {
         let started = now();
-        let rates = module::probe_rates(self.baudrate_determined, self.power.accepted());
+        let rates = module::probe_rates(self.baudrate_determined);
         loop {
             for &rate in &rates {
                 self.uart.set_baud_rate(rate);
@@ -407,31 +410,39 @@ where
         Ok(module)
     }
 
-    /// Move to the module's target rate, and store it in the module if the
-    /// module keeps it.
+    /// Move to the fastest rate the module supports and that has not failed,
+    /// prove it with a few commands, and only then store it with `AT&W`. A rate
+    /// that fails is skipped until the MCU restarts. The module then still has
+    /// its old rate stored, so the next power cycle finds it there.
     async fn switch_baudrate(&mut self, module: Module) -> Result<(), Error<atat::Error>> {
-        let params = module.params();
-        let Some(target) = params.target_baudrate else {
-            return Ok(());
-        };
-        if self.baudrate_determined == Some(target) {
+        let target = module.best_baudrate(&self.failed_baudrates);
+        let current = self.baudrate_determined.unwrap_or(DEFAULT_BAUDRATE);
+        if current >= target {
             return Ok(());
         }
-        let current = self.baudrate_determined.unwrap_or(DEFAULT_BAUDRATE);
 
         let cmd = general::SetBaudRate { rate: target };
-        if self.client.send(&cmd).await.is_ok() {
-            log::debug!(target: "quectel","Try setting Baudrate to {target}");
-            self.uart.set_baud_rate(target);
+        if let Err(err) = self.client.send(&cmd).await {
+            log::warn!(target: "quectel", "AT+IPR={target} refused: {err:?}");
+            let _ = self.failed_baudrates.push(target);
+            return Ok(());
         }
+        log::debug!(target: "quectel","Try setting Baudrate to {target}");
+        self.uart.set_baud_rate(target);
 
         delay_ms(500).await;
 
-        let cmd = general::AT;
-        // First a dummy command to flush any bit errors
-        let _ = self.client.send(&cmd).await;
-        if self.client.send(&cmd).await.is_err() {
+        // First a dummy command to flush any bit errors, then a longer reply
+        let _ = self.client.send(&general::AT).await;
+        let proven = self.client.send(&general::AT).await.is_ok()
+            && self
+                .client
+                .send(&general::IdentificationInformation)
+                .await
+                .is_ok_and(|info| Module::from_model(&info.model) == module);
+        if !proven {
             log::error!(target: "quectel", "No answer at {target} baud, back to {current}");
+            let _ = self.failed_baudrates.push(target);
             self.uart.set_baud_rate(current);
             self.baudrate_determined = None;
             return Err(Error::TimeOut);
@@ -440,15 +451,13 @@ where
         self.baudrate_determined = Some(target);
 
         // Now we're pretty sure the baudrates agree. We can persist the settings
-        if params.persist_baudrate {
-            let cmd = general::StoreBaudrate;
-            if let Err(err) = self.client.send(&cmd).await.map_err(Error::Client) {
-                log::error!(target: "quectel","Failed to store baudrate: {err:?}");
-                // We can try again next power cycle.
-            }
-
-            log::info!(target: "quectel","Baudrate stored in modem");
+        let cmd = general::StoreBaudrate;
+        if let Err(err) = self.client.send(&cmd).await.map_err(Error::Client) {
+            log::error!(target: "quectel","Failed to store baudrate: {err:?}");
+            // We can try again next power cycle.
         }
+
+        log::info!(target: "quectel","Baudrate stored in modem");
 
         Ok(())
     }
@@ -1658,15 +1667,7 @@ where
         }
         log::debug!(target: "quectel","Turning on modem...");
 
-        if self
-            .module
-            .is_some_and(|module| !module.params().persist_baudrate)
-        {
-            // The modem boots at the default baudrate: renegotiate and
-            // listen for the boot URCs at the default rate.
-            self.baudrate_determined = None;
-        }
-        // Listen for the boot URCs at the rate the module answered at last
+        // Start probing at the rate the module answered at last: the one it has stored
         self.uart
             .set_baud_rate(self.baudrate_determined.unwrap_or(DEFAULT_BAUDRATE));
 

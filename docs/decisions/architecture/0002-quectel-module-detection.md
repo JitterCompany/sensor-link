@@ -28,7 +28,7 @@ The modules differ in:
 | | EC21, EC25 | EG915N |
 |---|---|---|
 | Baud rate at boot | 115200 | 115200 |
-| Baud rate in use | 3000000, stored with `AT&W` | open, see below. The AT manual allows 921600 or less. 1 Mbaud failed on a test host. |
+| Fastest baud rate | 3000000 | 921600 (EG91xN AT manual). Some documents name 1 Mbaud, which failed on a test host. |
 | Wait after `POWERED DOWN` | none required by the AT commands manual (v1.3 and v2.2): cut after STATUS low or the URC. The driver waits 1 s. Measured: about 2.5 s of activity after the URC. | 3 s after STATUS low and the URC (AT commands manual v1.5) |
 | Power-on to `RDY` | 10.7 s (EC21-E, measured) | not measured |
 
@@ -72,18 +72,27 @@ implemented until a product needs it.
 
 On every power-on the driver:
 
-1. Probes `AT` at the last baud rate that worked, then at each probe rate of the accepted
-   modules, 115200 first.
+1. Probes `AT` at the last baud rate that worked, then at 115200, 921600 and 3000000, until the
+   module answers or the boot timeout ends. It does not wait for `RDY`: that comes at the
+   module's stored rate, which the driver may not know after an MCU restart.
 2. Sends `ATI` and maps the model line (`EC21-E`, `EG915N`, ...) to a `Module`.
    - Not in the accepted set: `Error::WrongModule`.
    - `Other` on a slot: warn, and run fallback parameters: 115200, no `AT+IPR`, the longest
      waits of all known modules. The AT commands the driver uses are common to Quectel LTE
      modules, so the device most likely comes online. It can then report the model and receive
      the update that adds the module. Refusing would leave it offline with no update path.
-3. Applies the module parameters: the target baud rate with `AT+IPR`, and whether to store it
-   with `AT&W`. EC2x: 3 Mbaud, stored, as now. EG915N: 115200 and nothing stored, until the
-   measurements in #69 show whether 921600 works and a stored rate survives a power cycle. That
-   is the choice between options A and B in #69, step 4.
+3. Switches to the fastest rate of the fixed set that the module supports and that has not
+   failed: `AT+IPR`, then proof with `AT` and `ATI` at the new rate, and only then `AT&W`.
+
+Baud rates are one fixed set for every module and host: 115200, 921600 and 3000000, as the SL
+modem spec lists them. A module only states its fastest rate. A fixed set keeps probing to three
+attempts. This is option B of #69: the fast rate is stored, so the next boot starts at it.
+
+- A rate that fails its proof is skipped until the MCU restarts. The module still has its old rate
+  stored, because `AT&W` only follows the proof, so the next power cycle finds it there.
+- If a module does not keep a stored rate (a doubt for the EG915N in #69), the probe finds it at
+  115200 and it switches again: one `AT+IPR` per boot.
+- A host that cannot run a rate could get a cap on its power type. None needs one so far.
 
 Until the module is known, the driver uses the longest boot timeout and the longest wait after
 `POWERED DOWN` of the accepted modules. `Quectel::module()` returns the detected module for logs
@@ -116,6 +125,8 @@ builder methods that take the pin, e.g. `.pps(pin)`. A host with `VIO` other tha
 - The factory tester can share `Module` and the `ATI` mapping with the driver.
 - To verify on an EG915N (measurements in #69): 921600 baud and a stored rate, when `AT+QPOWD` is
   accepted after boot, the `AT+QENG` reply format, the time from power-on to `RDY`.
+- The factory tester must probe the same three rates, so it also finds a card that a host has
+  already switched to 921600.
 
 ### Not decided here
 From #70: the hard power cut on an MCU reset (problem 3) and the worst-case disconnect time

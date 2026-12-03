@@ -421,9 +421,10 @@ module's own boot is 10.7 s.
 | `modem_off_delta_ma` | 0 | rail cut, current back to baseline |
 | `iccid` / `imsi` | 89430103525273063623 / 232010879151802 | |
 
-**Both baud rates are tried, and neither is persisted.** A factory-fresh module
-answers at 115200; one that has been through provisioning answers at the rate
-the application firmware persisted with `AT&W`. The test probes both and records
+**All three baud rates are tried, and none is persisted.** A factory-fresh module
+answers at 115200; one that has run in a host answers at the rate the driver
+stored with `AT&W`: 3 Mbaud on an EC2x, 921600 on an EG915N (the driver's fixed
+set, ADR-0002). The test probes 115200, 921600 and 3000000 and records
 which one replied, so the operator never has to know and the module's
 provisioning state ends up in the log. Setting or persisting a rate is the
 application's job, not this test's. Answering at 3 Mbaud is worth something extra

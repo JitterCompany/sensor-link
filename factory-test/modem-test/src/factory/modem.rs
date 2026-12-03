@@ -36,9 +36,10 @@ const SUPPORTED_MODELS: &[&str] = &["ec21", "ec25", "eg915n"];
 
 /// The module's power-on default. A factory-fresh module answers here.
 const BAUD_DEFAULT: u32 = 115_200;
-/// What a module that has already been through provisioning answers at, since
-/// the driver persists its negotiated rate with `AT&W`.
-const BAUD_PROVISIONED: u32 = 3_000_000;
+/// What a module that has already run in a host answers at, since the driver
+/// stores its fastest rate with `AT&W`: 3 Mbaud on an EC2x, 921600 on an EG915N.
+/// The same fixed set as the driver.
+const BAUD_PROVISIONED: [u32; 2] = [921_600, 3_000_000];
 
 /// How long a module gets to boot far enough to answer `AT`, measured from when
 /// its rail came up. An EC21 answers after about 10.7 s. The EG915N card makes
@@ -369,7 +370,7 @@ pub async fn at(io: &mut ModemIo, powered_on: &MonotonicInstant) -> bool {
     // making the operator care which.
     let Some(baud) = wait_for_at(io, &mut buf, powered_on).await else {
         report::note(format_args!(
-            "no answer to AT within {BOOT_TIMEOUT_MS} ms of power-on, at either baud"
+            "no answer to AT within {BOOT_TIMEOUT_MS} ms of power-on, at any baud"
         ));
         return report::check("at_response", false);
     };
@@ -419,14 +420,14 @@ pub async fn at(io: &mut ModemIo, powered_on: &MonotonicInstant) -> bool {
     ok
 }
 
-/// Poll `AT` at both plausible baud rates until one answers.
+/// Poll `AT` at every plausible baud rate until one answers.
 async fn wait_for_at(
     io: &mut ModemIo,
     buf: &mut [u8],
     powered_on: &MonotonicInstant,
 ) -> Option<u32> {
     while (now().micros_since(powered_on) / 1000) < u64::from(BOOT_TIMEOUT_MS) {
-        for baud in [BAUD_DEFAULT, BAUD_PROVISIONED] {
+        for baud in [BAUD_DEFAULT].into_iter().chain(BAUD_PROVISIONED) {
             if io.uart.get_baud_rate() != baud {
                 io.uart.set_baud_rate(baud);
             }

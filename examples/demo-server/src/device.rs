@@ -87,6 +87,8 @@ async fn device_sync_task(
                     tracing::error!("Error handling device status: {:?}", err);
                 }
             }
+            // Already stored as a server log by the MQTT client
+            DeviceControlIn::DeviceLog(_) => {}
             DeviceControlIn::FirmwareUpdateStatus(status) => match status {
                 FWStatus::Failed => {
                     tracing::error!("Firmware update for device {} failed", msg.device_id);

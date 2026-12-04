@@ -4,7 +4,7 @@
 use demo_firmware_core::logic::{
     led::Modem,
     signal::{CommonSignal, DisconnectInfo, NetworkSignal, Signal},
-    SendChannel,
+    NoLogs, SendChannel,
 };
 
 use crate::{
@@ -61,11 +61,12 @@ pub async fn network(
     // The modem powers up as the network task connects
     led::set_modem(Modem::Connecting);
     app::modem_rx::spawn().ok();
-    demo_firmware_core::logic::network_task::<_, _, _, _, MonoTime, _, _>(
+    demo_firmware_core::logic::network_task::<_, _, _, _, MonoTime, _, _, _>(
         &mut LedTap(signal_sender),
         connection,
         &NETWORK_ACTION_NOTIFIER,
         upload_r,
+        &mut NoLogs,
         device_descriptor,
     )
     .await;

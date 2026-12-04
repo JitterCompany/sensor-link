@@ -404,6 +404,12 @@ where
     // A disconnect hint received in diagnostic mode, held back until it ends.
     let mut disconnect_deferred = false;
 
+    // Diagnostic mode ended while offline: what the logger queued since is
+    // stale, and it kept queueing until `remaining_s` saw the timeout here.
+    if diagnostics::remaining_s().is_none() {
+        while log_in.try_recv().is_ok() {}
+    }
+
     loop {
         // Also what ends diagnostic mode once its timeout has expired.
         let diagnostics_remaining_s = diagnostics::remaining_s();

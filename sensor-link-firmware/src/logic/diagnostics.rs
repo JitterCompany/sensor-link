@@ -98,7 +98,8 @@ pub fn stop() {
 /// Does not read the clock, so it is safe to call from any context (the logger
 /// calls it for every record). The price is that an expired timeout only counts
 /// once [`remaining_s`] has seen it, which the network task does while
-/// connected. Until then this stays `true`.
+/// connected. Until then this stays `true`. The network task discards what the
+/// logger queued in that window when it next connects.
 pub fn is_active() -> bool {
     DEADLINE.is_active()
 }

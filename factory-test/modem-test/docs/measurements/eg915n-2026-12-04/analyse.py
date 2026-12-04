@@ -15,6 +15,7 @@ from datetime import datetime
 RUNS = os.path.dirname(os.path.abspath(__file__))
 LINE = re.compile(r"^(\S+) (.*)$")
 FW = re.compile(r"^fw ([0-9.]+) (.) (.*)$")
+BIN = 0.5
 
 
 def ts(text):
@@ -95,10 +96,20 @@ def analyse(name):
         print(f"QPOWD -> STATUS off   {st_off[0] - qp[0]:7.0f} ms (URC -> STATUS {st_off[0] - pd[0]:.0f} ms)")
         tail = window(psu, pd[1] + 6, ph["tail_end"])
         print(f"after POWERED DOWN (6 s on) {stats(tail, base)}")
-        level = statistics.mean(tail) + 0.005
-        raised = [t for t, _, i in psu if pd[1] <= t < ph["tail_end"] and i > level]
-        if raised:
-            print(f"current raised after URC for {raised[-1] - pd[1]:.2f} s (> tail mean + 5 mA)")
+        level = statistics.mean(tail) + 0.002
+        bins = []
+        start = pd[1]
+        while start + BIN <= ph["tail_end"]:
+            values = window(psu, start, start + BIN)
+            if values:
+                bins.append((start + BIN - pd[1], statistics.mean(values)))
+            start += BIN
+        print("bins after URC [mA, delta to off]: "
+              + " ".join(f"{(i - base) * 1000:.0f}" for _, i in bins))
+        settled = next((end - BIN for end, i in bins if i <= level), None)
+        if settled is not None:
+            print(f"current raised after URC for {settled:.1f} s "
+                  f"({BIN} s bins > tail mean + 2 mA, up to the first one below)")
         later = [g for _, t, g, text in fw if t > st_off[1] and "module=on" in text]
         print(f"module stays off with PWRKEY released: {'NO' if later else 'yes'}")
     print()

@@ -1,0 +1,51 @@
+## cycle1: 1017 PSU samples, 17.7 S/s, 11.995 V mean
+off (baseline)           mean 13.0 mA, max 13.0 mA, n=71
+press -> STATUS on    6805 ms
+press -> RDY          7606 ms
+press -> first OK     7715 ms  (AT polled every 250 ms)
+phase                    mean-d  max-d  [mA, delta to off]
+before press                 1.1    15.0
+booting (press..RDY)        10.3    33.0
+idle after RDY (2 s on)     11.5    31.0
+after AT+CFUN=4 (1 s on)     5.6    16.0
+QPOWD -> POWERED DOWN     212 ms
+QPOWD -> STATUS off      2724 ms (URC -> STATUS 2512 ms)
+after POWERED DOWN (6 s on)     0.7    11.0
+bins after URC [mA, delta to off]: 8 5 6 4 4 3 2 1 2 1 -0 1 2 -0 2 -1 0 1 1 1
+current raised after URC for 3.0 s (0.5 s bins > tail mean + 2 mA, up to the first one below)
+module stays off with PWRKEY released: yes
+
+## cycle2: 1014 PSU samples, 17.7 S/s, 12.000 V mean
+off (baseline)           mean 13.0 mA, max 14.0 mA, n=73
+press -> STATUS on    6754 ms
+press -> RDY          7520 ms
+press -> first OK     7455 ms  (AT polled every 250 ms)
+phase                    mean-d  max-d  [mA, delta to off]
+before press                 1.1     9.0
+booting (press..RDY)        10.9    35.0
+idle after RDY (2 s on)     12.6    33.0
+after AT+CFUN=4 (1 s on)     6.8    34.0
+QPOWD -> POWERED DOWN     213 ms
+QPOWD -> STATUS off      2720 ms (URC -> STATUS 2506 ms)
+after POWERED DOWN (6 s on)     1.3    25.0
+bins after URC [mA, delta to off]: 14 7 6 8 2 1 1 0 1 1 1 1 4 0 1 2 2 -0 1 1
+current raised after URC for 2.0 s (0.5 s bins > tail mean + 2 mA, up to the first one below)
+module stays off with PWRKEY released: yes
+
+## cycle3: 1020 PSU samples, 17.7 S/s, 11.993 V mean
+off (baseline)           mean 13.0 mA, max 13.0 mA, n=71
+press -> STATUS on    6790 ms
+press -> RDY          7592 ms
+press -> first OK     7701 ms  (AT polled every 250 ms)
+phase                    mean-d  max-d  [mA, delta to off]
+before press                 1.3    11.0
+booting (press..RDY)        10.3    27.0
+idle after RDY (2 s on)     12.1    37.0
+after AT+CFUN=4 (1 s on)     5.8    34.0
+QPOWD -> POWERED DOWN     211 ms
+QPOWD -> STATUS off      2723 ms (URC -> STATUS 2512 ms)
+after POWERED DOWN (6 s on)     1.3    10.0
+bins after URC [mA, delta to off]: 7 4 4 9 5 2 1 0 2 1 2 1 1 1 1 2 2 1 1 2
+current raised after URC for 2.5 s (0.5 s bins > tail mean + 2 mA, up to the first one below)
+module stays off with PWRKEY released: yes
+

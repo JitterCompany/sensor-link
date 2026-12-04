@@ -21,7 +21,7 @@ use sensor_link_firmware::{
     heapless,
     logic::{
         client::Client,
-        dispatch::{confirmable::Confirmable, dispatch_task},
+        dispatch::{barrier::DispatchBarrier, confirmable::Confirmable, dispatch_task},
         network::network_task,
         signal::{BootReason, Signal},
         NetworkAction, NetworkActionNotifyReader, NetworkStatus, ReceiveChannel, SendChannel,
@@ -105,6 +105,11 @@ impl TopicPayloadSerialize<MAX_MESSAGE_LEN> for MockStatus {}
 impl NetworkStatus for MockStatus {
     fn set_signal_strength(&mut self, dbm: i32) {
         self.signal_strength = dbm;
+    }
+
+    /// Constant: nothing waits for a specific status to go out
+    fn confirmation_token(&self) -> u64 {
+        0
     }
 }
 
@@ -312,6 +317,8 @@ async fn dispatch_task_for<U>(
         pools::SensorDataPool.allocator(),
     );
 
+    // Required by dispatch_task; nothing requests a barrier
+    static BARRIER: DispatchBarrier = DispatchBarrier::new();
     dispatch_task(
         &mut store,
         &mut buffer,
@@ -320,6 +327,7 @@ async fn dispatch_task_for<U>(
         &mut upload_allocator,
         &mut upload_tx,
         Event::is_urgent,
+        &BARRIER,
     )
     .await
 }

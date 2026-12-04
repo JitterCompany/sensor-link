@@ -8,7 +8,11 @@ use serde::Deserialize;
 
 /// Highest provision.toml schema version this build understands. Bump it
 /// when a change would make an older tool misread a newer profile.
-pub const SUPPORTED_VERSION: u32 = 1;
+pub const SUPPORTED_VERSION: u32 = 2;
+
+/// The first schema version with [`Variant::signed`]. A 1.2 tool would ignore that field and
+/// flash an unsigned image, so a profile that uses it must say so.
+pub const SIGNED_IMAGE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Profile {
@@ -22,6 +26,8 @@ pub struct Profile {
     pub identity: Identity,
     #[serde(default)]
     pub session: Session,
+    #[serde(default)]
+    pub checks: Checks,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -38,6 +44,11 @@ pub struct Variant {
     pub device_type: u8,
     /// Glob matched against file names in the zip (ELF, no extension).
     pub firmware: String,
+    /// Glob for the signed image of the same build (raw, or base64url when it ends in `.b64`).
+    /// When set, it is written at the load address of the ELF instead of the ELF itself, for
+    /// bootloaders that only start a signed application.
+    #[serde(default)]
+    pub signed: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -97,6 +108,31 @@ pub struct Session {
     pub exit_note: Option<String>,
 }
 
+/// Defaults for the optional checks; the operator can toggle them per session.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Checks {
+    /// Warn when the scanned ICCID fails the length or Luhn check.
+    pub iccid: bool,
+    /// Only mark a device OK once the firmware logs `mqtt_marker`. Off by
+    /// default: firmware built before the marker existed never prints it.
+    pub mqtt: bool,
+    pub mqtt_marker: String,
+    /// Counted from the moment the UID shows up in the boot log.
+    pub mqtt_timeout_s: u64,
+}
+
+impl Default for Checks {
+    fn default() -> Self {
+        Checks {
+            iccid: true,
+            mqtt: false,
+            mqtt_marker: sensor_link_firmware::logic::network::CONNECTED_MARKER.into(),
+            mqtt_timeout_s: 60,
+        }
+    }
+}
+
 fn default_version() -> u32 {
     1
 }
@@ -135,6 +171,14 @@ impl Profile {
         }
         if self.variants.is_empty() {
             bail!("provision.toml: at least one [[variants]] entry is required");
+        }
+        if self.version < SIGNED_IMAGE_VERSION
+            && let Some(v) = self.variants.iter().find(|v| v.signed.is_some())
+        {
+            bail!(
+                "provision.toml: variant '{}' sets `signed`, which needs version = {SIGNED_IMAGE_VERSION}",
+                v.name
+            );
         }
         let t = &self.target;
         if t.config_flash_start == 0 || t.config_flash_end <= t.config_flash_start {
@@ -247,6 +291,40 @@ mod tests {
         assert_eq!(p.identity.piv_slot().unwrap(), 0x82);
         assert_eq!(p.variants[0].device_type, 1);
         assert_eq!(p.version, 1);
+    }
+
+    #[test]
+    fn signed_needs_version_2() {
+        let signed = EXAMPLE_PROFILE.replace(
+            "firmware = \"zonneboiler-*\"",
+            "firmware = \"zonneboiler-*\"\nsigned = \"zonneboiler-*.b64\"",
+        );
+        let err = Profile::parse(&signed).unwrap_err().to_string();
+        assert!(err.contains("needs version = 2"), "{err}");
+
+        let p = Profile::parse(&signed.replace("version = 1", "version = 2")).unwrap();
+        assert_eq!(p.variants[0].signed.as_deref(), Some("zonneboiler-*.b64"));
+        assert!(
+            Profile::parse(EXAMPLE_PROFILE).unwrap().variants[0]
+                .signed
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn checks_default_and_partial() {
+        let p = Profile::parse(EXAMPLE_PROFILE).unwrap();
+        assert!(p.checks.iccid);
+        assert!(!p.checks.mqtt);
+        assert_eq!(p.checks.mqtt_timeout_s, 60);
+        let on = format!("{EXAMPLE_PROFILE}\n[checks]\nmqtt = true\n");
+        let p = Profile::parse(&on).unwrap();
+        assert!(p.checks.mqtt);
+        assert!(p.checks.iccid);
+        assert_eq!(
+            p.checks.mqtt_marker,
+            sensor_link_firmware::logic::network::CONNECTED_MARKER
+        );
     }
 
     #[test]

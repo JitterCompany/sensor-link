@@ -16,12 +16,17 @@ release zip, so the same binary serves every sensor-link product.
 2. Start `sensor-link-provision`, select the firmware release zip
    (`firmware-build-<run>.zip` from the project's *Firmware Release Build*
    workflow), pick the device variant, check the log path, enter the
-   YubiKey PIV PIN, *Start session*.
+   YubiKey PIV PIN, *Start session*. The log path is remembered per project
+   once a session starts.
 3. Per device: scan the UID barcode, scan the SIM barcode (ICCID), wait for
    the sound. Green OK = done; orange UNVERIFIED = flashed and logged but the
-   boot log did not show the UID (re-provision if it does not work); red
-   FAIL = not provisioned, retry the same UID.
-4. *End session* shows the counts and the project's reminder (for example,
+   boot log did not show the UID, or the device did not connect over MQTT
+   (re-provision if it does not work); red FAIL = not provisioned, retry the
+   same UID.
+4. The *Checks* row turns optional checks on or off for the session: the
+   SIM ICCID format check, and waiting for an MQTT connection before marking
+   a device OK. Turn the MQTT check off when the SIMs are not active yet.
+5. *End session* shows the counts and the project's reminder (for example,
    registering the SIM ICCIDs).
 
 The session start checks the PIN once (three wrong PINs lock the PIV
@@ -39,6 +44,9 @@ Download the build for your platform from the repository's
 - **Windows (x86_64):** `sensor-link-provision-windows-x86_64.exe` — a bare
   executable.
 - **Linux (x86_64):** `sensor-link-provision-linux-x86_64` — a bare binary.
+
+Each platform has a CycloneDX SBOM next to it, for example
+`sensor-link-provision-linux-x86_64.cdx.json`.
 
 Releases are cut by pushing a `sensor-link-provision-v*` tag. Untagged builds
 of every master commit are also available as *Provisioning tool* workflow
@@ -112,10 +120,11 @@ launch shows "Windows protected your PC": click **More info**, then
 ## The profile: `provision.toml`
 
 Ship this file in the release zip next to the bootloader and firmware ELFs
-(they must be ELF files; `.bin`/`.b64`/`.cdx.json` siblings are ignored).
+(they must be ELF files; `.bin`/`.b64`/`.cdx.json` siblings are ignored,
+except the signed image a variant names with `signed`).
 
 ```toml
-version = 1                  # provision.toml schema version
+version = 2                  # provision.toml schema version; 2 for `signed`
 
 [project]
 name = "Acme Heat Meter"
@@ -124,7 +133,9 @@ name = "Acme Heat Meter"
 [[variants]]
 name = "Heat meter"
 device_type = 0              # wire byte of the firmware's DeviceType
-firmware = "heatmeter-*"     # glob on file names in the zip
+firmware = "heatmeter-v*"    # glob on file names in the zip
+signed = "heatmeter-v*.b64"  # optional: signed image of the same build, written at
+                             # the ELF's load address instead of the ELF itself
 
 [artifacts]
 bootloader = "bootloader-*"
@@ -144,6 +155,12 @@ uid_max = 9                  # warns (with override), capped at the firmware lim
 cert_subject = { OU = "Devices", O = "Acme", C = "NL" }
 cert_validity_days = 9650
 ca_piv_slot = "R1"           # retired slot R1..R20, or hex 82..95
+
+[checks]                     # optional; defaults shown, toggled per session
+iccid = true                 # warn on an ICCID that is not 19/20 digits + Luhn
+mqtt = false                 # wait for the MQTT connected marker after boot
+mqtt_marker = "sensor-link: mqtt connected"  # logged by sensor-link-firmware
+mqtt_timeout_s = 60          # counted from the UID showing up
 
 [session]                    # optional
 default_log = "~/acme-provisioning/issuance.csv"
@@ -189,6 +206,13 @@ sensor-link-provision --dev-ca-key dev_ca.key --dev-ca-cert dev_ca.pem
 
 Devices provisioned this way only connect to a broker that trusts `dev_ca.pem`.
 
+## Trying the GUI without hardware
+
+`sensor-link-provision --demo` opens a simulated session: no probe, YubiKey
+or firmware zip, and nothing is written to a log. A UID containing `FAIL`
+makes a step fail (Retry succeeds), `NOBOOT` fails the boot check and
+`NOMQTT` fails the MQTT check.
+
 ## Command-line checks
 
 For bring-up without the GUI:
@@ -197,7 +221,13 @@ For bring-up without the GUI:
 # Sign and verify a test certificate with the YubiKey CA (asks for the PIN)
 sensor-link-provision --selftest-sign --zip firmware-build-31.zip
 # Flash a board with a throwaway identity and print the RTT boot log
-sensor-link-provision --flash-test --zip firmware-build-31.zip --variant 0 --uid TEST00001
+# Re-check an already provisioned board: boot check, then the MQTT check.
+# --flash first updates bootloader and firmware, the config region stays.
+sensor-link-provision --verify --zip firmware-build-31.zip --uid ABC123DEF --flash
+# Same, with a device certificate from a development CA, so the board can
+# connect to a broker that trusts it
+sensor-link-provision --flash-test --zip firmware-build-31.zip --uid TEST00001 \
+  --dev-ca-key dev_ca.key --dev-ca-cert dev_ca.pem
 ```
 
 ## Building

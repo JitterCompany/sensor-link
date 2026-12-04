@@ -286,6 +286,12 @@ impl<RX: ReceiveChannel<MockResults>> LatencyControlledSerializer<MAX_MESSAGE_LE
     fn set_buffer_timeout(&mut self, timeout_ms: u32) {
         self.set_buffer_timeout(i64::from(timeout_ms) * 1000);
     }
+
+    fn flush(&mut self) -> Option<Packet> {
+        self.pending_packet
+            .take()
+            .or_else(|| self.data.force_serialize())
+    }
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ use crate::{
 };
 use sensor_link_protocol::{
     cmd,
+    event::CellInfo,
     fwupdate::{self, FWChunk, FWStatus, FWUpdateURL, B64_ENCODED_CHUNK_SIZE, FW_CHUNK_SIZE},
     info::DeviceInfoV3,
     online::Online,
@@ -159,9 +160,6 @@ impl<M: MqttClient, S> Client<M, S> {
                     return Ok(FirmwareDownloadStart::Failed);
                 }
             }
-            if let Err(err) = self.send_firmware_update_status(FWStatus::Received).await {
-                log::warn!("Failed to send firmware update status: {err:?}");
-            }
             Ok(FirmwareDownloadStart::Started)
         } else {
             Ok(FirmwareDownloadStart::Failed)
@@ -196,13 +194,14 @@ impl<M: MqttClient, S> Client<M, S> {
                     self.update_seq_num += 1;
                     Some(ClientEvent::FWChunkReceived(FWChunk { sequence_no, bytes }))
                 } else {
-                    log::error!("Failed to decode base64 chunk");
-                    None
+                    // Skipping the chunk would shift every later chunk to the wrong offset.
+                    log::error!("Failed to decode base64 chunk {}", self.update_seq_num);
+                    Some(self.fail_firmware_download().await)
                 }
             }
             Err(FileError::ReadError) => {
-                self.state = State::Normal;
-                Some(ClientEvent::FWDownloadFailed)
+                log::error!("Firmware download failed at chunk {}", self.update_seq_num);
+                Some(self.fail_firmware_download().await)
             }
             Err(FileError::EndOfFile) => {
                 log::debug!("End of file");
@@ -213,10 +212,19 @@ impl<M: MqttClient, S> Client<M, S> {
                 Some(ClientEvent::FWDownloadComplete)
             }
             Err(FileError::FileNotFound) => {
-                self.state = State::Normal;
-                Some(ClientEvent::FWDownloadFailed)
+                log::error!("Firmware download failed: file not found");
+                Some(self.fail_firmware_download().await)
             }
         }
+    }
+
+    /// End a firmware download that cannot be completed and report it to the server.
+    async fn fail_firmware_download(&mut self) -> ClientEvent {
+        self.state = State::Normal;
+        if let Err(err) = self.send_firmware_update_status(FWStatus::Failed).await {
+            log::warn!("Failed to send firmware update status: {err:?}");
+        }
+        ClientEvent::FWDownloadFailed
     }
 
     async fn handle_normal_state(&mut self) -> Option<ClientEvent> {
@@ -449,11 +457,12 @@ impl<M: MqttClient, S: NetworkStatus> NetworkClient for crate::logic::client::Cl
         P: DeviceMetaDataProvider,
         P::DeviceType: Serialize,
     {
-        // Inject the modem model and firmware version, which only the driver can
-        // sample, then publish the collected metadata.
+        // Inject the modem model, firmware version and SIM ICCID, which only the
+        // driver can sample, then publish the collected metadata.
         let modem_model = self.driver.modem_model().await;
         let modem_fw_version = self.driver.modem_fw_version().await;
-        let info = provider.device_info(modem_model, modem_fw_version);
+        let sim_iccid = self.driver.sim_iccid().await;
+        let info = provider.device_info(modem_model, modem_fw_version, sim_iccid);
         let result = self.send_info(&info).await;
         if result.is_err() {
             log::error!("Network: Failed to send Device Info");
@@ -474,5 +483,9 @@ impl<M: MqttClient, S: NetworkStatus> NetworkClient for crate::logic::client::Cl
             .serialize_topic_payload()
             .map_err(|_| Error::Serialize)?;
         self.driver.publish(topic, &s).await
+    }
+
+    async fn cell_info(&mut self) -> Option<CellInfo> {
+        self.driver.cell_info().await
     }
 }

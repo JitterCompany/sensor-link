@@ -1,7 +1,9 @@
 //! Network logic
 //!
 
-use sensor_link_protocol::{device_log::LogMessage, Error, Milliseconds, Topic, MAX_LOG_LEN};
+use sensor_link_protocol::{
+    device_log::LogMessage, event::CellInfo, Error, Milliseconds, Topic, MAX_LOG_LEN,
+};
 use serde::Serialize;
 
 use crate::{
@@ -117,7 +119,16 @@ pub trait NetworkClient {
         &mut self,
         status: &mut Self::Status,
     ) -> Result<(), Error<Self::ClientError>>;
+
+    /// Cell the modem is registered on, if known.
+    ///
+    /// Implementors may simply return `None` if no cell info can be obtained.
+    async fn cell_info(&mut self) -> Option<CellInfo>;
 }
+
+/// Logged once the MQTT session is up. sensor-link-provision looks for this
+/// line in the boot log to verify a device, so keep the text stable.
+pub const CONNECTED_MARKER: &str = "sensor-link: mqtt connected";
 
 const MIN_RETRY_DELAY_SEC: u32 = 3;
 
@@ -273,13 +284,17 @@ pub async fn network_task<
                 DisconnectReason::Fatal
             }
             Some(Ok(_)) => {
-                log::info!("Network Connected");
+                log::info!("{CONNECTED_MARKER}");
                 offline_since = None;
 
                 signal_queue
                     .send(Signal::Network(NetworkSignal::Connected).into())
                     .await
                     .ok();
+
+                if let Some(cell) = client.cell_info().await {
+                    signal_queue.send(Signal::CellInfo(cell).into()).await.ok();
+                }
 
                 // Handle network traffic as long as the connection is open
                 let disconnect_reason =
@@ -503,6 +518,13 @@ where
             }
             Op::Action(NetworkAction::SendStatus(ref mut device_status)) => {
                 op_result = client.send_status(device_status).await;
+                if op_result.is_ok() {
+                    let token = device_status.confirmation_token();
+                    signal_queue
+                        .send(Signal::StatusSent(token).into())
+                        .await
+                        .ok();
+                }
             }
             Op::Action(NetworkAction::DownloadUpdate) => {
                 match client.download_firmware_update().await {

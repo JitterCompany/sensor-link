@@ -102,14 +102,14 @@ pub struct GetManufacturerId;
 ///
 /// Read a text string that identifies the device model.
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+CGMM", ModelId, termination = "\r")]
+#[at_cmd("+CGMM", ModelId, parse = parse_model_id, termination = "\r")]
 pub struct GetModelId;
 
 /// 2.7 Software version identification +CGMR
 ///
 /// Read a text string that identifies the software version of the module
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+CGMR", SoftwareVersion, termination = "\r")]
+#[at_cmd("+CGMR", SoftwareVersion, parse = parse_software_version, termination = "\r")]
 pub struct GetSoftwareVersion;
 
 /// 2.16 Set Command Echo Mode
@@ -141,6 +141,28 @@ impl PowerDown {
 #[derive(Debug, Clone, AtatCmd)]
 #[at_cmd("+CSQ", SignalQualityReport, timeout_ms = 300, termination = "\r")]
 pub struct GetSignalQuality;
+
+/// AT+QCCID Read the ICCID of the SIM
+#[derive(Debug, Clone, AtatCmd)]
+#[at_cmd(
+    "+QCCID",
+    SimIccid,
+    timeout_ms = 300,
+    parse = parse_sim_iccid,
+    termination = "\r"
+)]
+pub struct GetSimIccid;
+
+/// AT+QENG="servingcell" Serving cell information
+#[derive(Debug, Clone, AtatCmd)]
+#[at_cmd(
+    "+QENG=\"servingcell\"",
+    ServingCell,
+    timeout_ms = 300,
+    parse = parse_serving_cell,
+    termination = "\r"
+)]
+pub struct GetServingCell;
 
 #[derive(Debug, Clone, AtatCmd)]
 #[at_cmd("+IPR", NoResponse, timeout_ms = 300, termination = "\r")]

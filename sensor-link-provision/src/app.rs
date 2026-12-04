@@ -2,6 +2,7 @@
 //! per-device loop screen. All work happens in the worker thread.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::mpsc::{Receiver, Sender, channel},
 };
@@ -11,7 +12,7 @@ use eframe::egui::{self, Color32, RichText};
 use crate::{
     artifacts::Artifacts,
     flash, log_csv, sound, validate,
-    worker::{self, Command, DevCa, Event, Outcome, SessionConfig, SessionInfo, StepState},
+    worker::{self, Checks, Command, DevCa, Event, Outcome, SessionConfig, SessionInfo, StepState},
 };
 
 pub struct App {
@@ -24,7 +25,12 @@ pub struct App {
     #[cfg(target_os = "macos")]
     _menu: Option<muda::Menu>,
     screen: Screen,
+    /// Last issuance log per project name, persisted across runs.
+    log_paths: BTreeMap<String, String>,
+    demo: bool,
 }
+
+const LOG_PATHS_KEY: &str = "log_paths";
 
 /// Build the macOS application menu with an About item and the standard
 /// Hide/Quit entries, and install it.
@@ -84,6 +90,9 @@ struct Setup {
     artifacts: Option<Result<Artifacts, String>>,
     variant: usize,
     log: String,
+    /// `log` was filled from a zip, not by the operator, so selecting a zip
+    /// of another project may replace it.
+    log_autofilled: bool,
     pin: String,
     ca_cert_file: Option<PathBuf>,
     /// Set from the command line only.
@@ -99,6 +108,7 @@ struct Session {
     icc: String,
     focus_uid: bool,
     focus_icc: bool,
+    checks: Checks,
     counts: Counts,
     phase: Phase,
     last: Option<Finished>,
@@ -113,8 +123,44 @@ struct Session {
 #[derive(Default)]
 struct Counts {
     ok: u32,
-    unverified: u32,
-    fail: u32,
+    /// UIDs whose last attempt failed the boot or MQTT check. They leave once
+    /// a re-provision comes back OK.
+    unverified: BTreeSet<String>,
+    /// UIDs whose last attempt failed, so a device counts once however many
+    /// times it fails and stops counting once it is provisioned.
+    failed: BTreeSet<String>,
+}
+
+impl Counts {
+    fn record(&mut self, uid: &str, outcome: Outcome, reprovision: bool) {
+        match outcome {
+            Outcome::Ok => {
+                let was_unverified = self.unverified.remove(uid);
+                let was_failed = self.failed.remove(uid);
+                if !reprovision || was_unverified || was_failed {
+                    self.ok += 1;
+                }
+            }
+            Outcome::Unverified => {
+                if self.failed.remove(uid) || !reprovision {
+                    self.unverified.insert(uid.to_owned());
+                }
+            }
+            Outcome::Fail => {
+                if !reprovision {
+                    self.failed.insert(uid.to_owned());
+                }
+            }
+        }
+    }
+
+    fn unverified(&self) -> u32 {
+        self.unverified.len() as u32
+    }
+
+    fn fail(&self) -> u32 {
+        self.failed.len() as u32
+    }
 }
 
 enum Phase {
@@ -140,11 +186,29 @@ struct Finished {
     error: Option<String>,
 }
 
+pub enum Mode {
+    Hardware {
+        dev_ca: Option<DevCa>,
+    },
+    /// Simulated session, see [`crate::demo`].
+    Demo,
+}
+
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, dev_ca: Option<DevCa>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, mode: Mode) -> Self {
         let (tx, cmd_rx) = channel();
         let (ev_tx, rx) = channel();
-        worker::spawn(cmd_rx, ev_tx, cc.egui_ctx.clone());
+        let demo = matches!(mode, Mode::Demo);
+        let dev_ca = match mode {
+            Mode::Hardware { dev_ca } => {
+                worker::spawn(cmd_rx, ev_tx, cc.egui_ctx.clone());
+                dev_ca
+            }
+            Mode::Demo => {
+                crate::demo::spawn(cmd_rx, ev_tx, cc.egui_ctx.clone());
+                None
+            }
+        };
         cc.egui_ctx.set_zoom_factor(1.15);
         let _ = tx.send(Command::ListProbes);
         Self {
@@ -159,6 +223,11 @@ impl App {
                 dev_ca,
                 ..Default::default()
             }),
+            log_paths: cc
+                .storage
+                .and_then(|s| eframe::get_value(s, LOG_PATHS_KEY))
+                .unwrap_or_default(),
+            demo,
         }
     }
 
@@ -171,7 +240,14 @@ impl App {
                     }
                 }
                 Event::SessionReady(info) => {
+                    // A demo or development-CA log must not become the
+                    // project's production default.
+                    if !self.demo && !info.dev_ca {
+                        self.log_paths
+                            .insert(info.project.clone(), info.log.display().to_string());
+                    }
                     self.screen = Screen::Session(Session {
+                        checks: info.checks,
                         info: *info,
                         uid: String::new(),
                         icc: String::new(),
@@ -195,7 +271,7 @@ impl App {
                 Event::Step { index, state } => {
                     if let Screen::Session(s) = &mut self.screen {
                         if let StepState::Failed(m) = &state
-                            && index != worker::STEPS.len() - 1
+                            && index < worker::STEP_RTT
                         {
                             s.phase = Phase::Failed {
                                 step: index,
@@ -230,13 +306,7 @@ impl App {
                     error,
                 } => {
                     if let Screen::Session(s) = &mut self.screen {
-                        if !reprovision {
-                            match outcome {
-                                Outcome::Ok => s.counts.ok += 1,
-                                Outcome::Unverified => s.counts.unverified += 1,
-                                Outcome::Fail => s.counts.fail += 1,
-                            }
-                        }
+                        s.counts.record(&uid, outcome, reprovision);
                         match outcome {
                             Outcome::Ok => self.sounds.ok(),
                             _ => self.sounds.fail(),
@@ -268,10 +338,14 @@ impl eframe::App for App {
         }
         self.handle_events();
         egui::CentralPanel::default().show(ctx, |ui| match &mut self.screen {
-            Screen::Setup(setup) => setup.ui(ui, &self.tx, self.logo.as_ref()),
+            Screen::Setup(setup) => setup.ui(ui, &self.tx, self.logo.as_ref(), &self.log_paths),
             Screen::Session(session) => session.ui(ui, &self.tx, self.logo.as_ref()),
         });
         self.about_ui(ctx);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, LOG_PATHS_KEY, &self.log_paths);
     }
 }
 
@@ -309,6 +383,7 @@ impl Setup {
         ui: &mut egui::Ui,
         tx: &Sender<Command>,
         logo_tex: Option<&egui::TextureHandle>,
+        log_paths: &BTreeMap<String, String>,
     ) {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -330,10 +405,17 @@ impl Setup {
                             self.zip = Some(p);
                             self.variant = 0;
                             if let Some(Ok(a)) = &self.artifacts
-                                && self.log.is_empty()
-                                && let Some(d) = a.profile.default_log_path()
+                                && (self.log.is_empty() || self.log_autofilled)
                             {
-                                self.log = d.display().to_string();
+                                let profile = &a.profile;
+                                self.log = log_paths
+                                    .get(&profile.project.name)
+                                    .cloned()
+                                    .or_else(|| {
+                                        profile.default_log_path().map(|d| d.display().to_string())
+                                    })
+                                    .unwrap_or_default();
+                                self.log_autofilled = true;
                             }
                         }
                         if let Some(z) = &self.zip {
@@ -375,7 +457,7 @@ impl Setup {
                                         });
                                     ui.end_row();
                                     ui.label("Firmware");
-                                    ui.label(&a.firmwares[self.variant].name);
+                                    ui.label(a.firmwares[self.variant].name());
                                     ui.end_row();
                                     ui.label("Chip");
                                     ui.label(&a.profile.target.chip);
@@ -398,15 +480,22 @@ impl Setup {
                         .show(ui, |ui| {
                             ui.label("Issuance log (CSV)");
                             ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.log).desired_width(360.0),
-                                );
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut self.log)
+                                            .desired_width(360.0),
+                                    )
+                                    .changed()
+                                {
+                                    self.log_autofilled = false;
+                                }
                                 if ui.button("\u{2026}").clicked()
                                     && let Some(p) = rfd::FileDialog::new()
                                         .add_filter("csv", &["csv"])
                                         .save_file()
                                 {
                                     self.log = p.display().to_string();
+                                    self.log_autofilled = false;
                                 }
                             });
                             ui.end_row();
@@ -604,19 +693,36 @@ impl Session {
             counter(
                 ui,
                 "UNVERIFIED",
-                self.counts.unverified,
+                self.counts.unverified(),
                 Color32::from_rgb(210, 140, 0),
             );
             counter(
                 ui,
                 "FAILED",
-                self.counts.fail,
+                self.counts.fail(),
                 Color32::from_rgb(200, 40, 40),
             );
         });
         ui.add_space(4.0);
 
         let idle = matches!(self.phase, Phase::Idle);
+        ui.add_enabled_ui(idle, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Checks:");
+                ui.checkbox(&mut self.checks.iccid, "SIM ICCID").on_hover_text(
+                    "Warn when the scanned ICCID is not 19 or 20 digits with a valid Luhn checksum.",
+                );
+                ui.checkbox(
+                    &mut self.checks.mqtt,
+                    format!("MQTT connection ({} s)", self.info.mqtt_timeout_s),
+                )
+                .on_hover_text(
+                    "Only mark a device OK once it connects to the server. \
+                     Turn off when the SIMs are not active yet.",
+                );
+            });
+        });
+        ui.add_space(4.0);
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
         let scan_color = Color32::from_rgb(45, 120, 220);
         let mut uid_focused = false;
@@ -716,6 +822,9 @@ impl Session {
                     StepState::Failed(_) => {
                         ui.colored_label(Color32::from_rgb(200, 40, 40), "✘");
                     }
+                    StepState::Skipped => {
+                        ui.label(RichText::new("–").weak());
+                    }
                 };
                 ui.label(*name);
                 if matches!(self.steps[i], StepState::Running) && self.progress[i] > 0.001 {
@@ -784,7 +893,7 @@ impl Session {
         if let Some(w) = validate::uid_warning(&self.uid, self.info.uid_min, self.info.uid_max) {
             warnings.push(w);
         }
-        if !validate::iccid_valid(&self.icc) {
+        if self.checks.iccid && !validate::iccid_valid(&self.icc) {
             warnings.push(validate::ICCID_WARNING.to_owned());
         }
         let reprovision = log_csv::contains_uid(&self.info.log, &self.uid);
@@ -865,6 +974,7 @@ impl Session {
                         uid: uid.clone(),
                         icc: icc.clone(),
                         reprovision: *reprovision,
+                        checks: self.checks,
                     });
                     next = Some(Phase::Running);
                 } else {
@@ -887,6 +997,7 @@ impl Session {
                                         uid: uid.clone(),
                                         icc: icc.clone(),
                                         reprovision: *reprovision,
+                                        checks: self.checks,
                                     });
                                     next = Some(Phase::Running);
                                 }
@@ -926,17 +1037,17 @@ impl Session {
 
         if self.show_summary {
             egui::Window::new("Session summary").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-                ui.label(format!("OK: {}   UNVERIFIED: {}   FAILED: {}", self.counts.ok, self.counts.unverified, self.counts.fail));
+                ui.label(format!("OK: {}   UNVERIFIED: {}   FAILED: {}", self.counts.ok, self.counts.unverified(), self.counts.fail()));
                 ui.label(format!("Log: {}", self.info.log.display()));
                 if let Some(note) = &self.info.exit_note {
                     ui.add_space(6.0);
                     ui.strong(note);
                 }
-                if self.counts.unverified > 0 {
+                if self.counts.unverified() > 0 {
                     ui.add_space(6.0);
                     ui.colored_label(
                         Color32::from_rgb(210, 140, 0),
-                        format!("{} device(s) flashed but not verified over RTT; re-provision them if they do not work.", self.counts.unverified),
+                        format!("{} device(s) flashed but not verified (boot or MQTT check); re-provision them if they do not work.", self.counts.unverified()),
                     );
                 }
                 ui.add_space(8.0);
@@ -1001,4 +1112,65 @@ fn counter(ui: &mut egui::Ui, label: &str, n: u32, color: Color32) {
             ui.label(label);
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn success_after_failure_clears_the_failure() {
+        let mut counts = Counts::default();
+        counts.record("1", Outcome::Fail, false);
+        assert_eq!(counts.fail(), 1);
+        counts.record("1", Outcome::Ok, false);
+        assert_eq!((counts.ok, counts.fail()), (1, 0));
+    }
+
+    #[test]
+    fn unverified_after_failure_moves_the_device() {
+        let mut counts = Counts::default();
+        counts.record("1", Outcome::Fail, false);
+        counts.record("1", Outcome::Unverified, false);
+        assert_eq!((counts.unverified(), counts.fail()), (1, 0));
+    }
+
+    #[test]
+    fn ok_reprovision_clears_unverified() {
+        let mut counts = Counts::default();
+        counts.record("1", Outcome::Unverified, false);
+        assert_eq!(counts.unverified(), 1);
+        counts.record("1", Outcome::Ok, true);
+        assert_eq!((counts.ok, counts.unverified()), (1, 0));
+    }
+
+    #[test]
+    fn unverified_stays_until_a_reprovision_is_ok() {
+        let mut counts = Counts::default();
+        counts.record("1", Outcome::Unverified, false);
+        counts.record("1", Outcome::Unverified, true);
+        counts.record("1", Outcome::Fail, true);
+        assert_eq!((counts.ok, counts.unverified(), counts.fail()), (0, 1, 0));
+        counts.record("1", Outcome::Ok, true);
+        assert_eq!((counts.ok, counts.unverified(), counts.fail()), (1, 0, 0));
+    }
+
+    #[test]
+    fn repeated_failures_of_one_device_count_once() {
+        let mut counts = Counts::default();
+        counts.record("1", Outcome::Fail, false);
+        counts.record("1", Outcome::Fail, false);
+        counts.record("2", Outcome::Fail, false);
+        assert_eq!(counts.fail(), 2);
+        counts.record("1", Outcome::Ok, false);
+        assert_eq!((counts.ok, counts.fail()), (1, 1));
+    }
+
+    #[test]
+    fn reprovisioned_devices_are_not_counted() {
+        let mut counts = Counts::default();
+        counts.record("1", Outcome::Fail, true);
+        counts.record("1", Outcome::Ok, true);
+        assert_eq!((counts.ok, counts.unverified(), counts.fail()), (0, 0, 0));
+    }
 }

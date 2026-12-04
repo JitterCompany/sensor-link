@@ -118,6 +118,8 @@ const POWERDOWN_SILENT_ATTEMPTS: u32 = 5;
 const POWERED_DOWN_SETTLE_MS: u32 = 3_000;
 /// After the module answered during boot: how long its RDY may still be in flight
 const RDY_DRAIN_MS: u32 = 500;
+/// AT attempts at a new baud rate before it counts as failed
+const SWITCH_AT_ATTEMPTS: usize = 4;
 
 pub struct Credentials {
     pub ca_cert: &'static str,
@@ -432,9 +434,16 @@ where
 
         delay_ms(500).await;
 
-        // First a dummy command to flush any bit errors, then a longer reply
-        let _ = self.client.send(&general::AT).await;
-        let proven = self.client.send(&general::AT).await.is_ok()
+        // The first one or two commands after a rate change can be lost (seen on
+        // the EG915N): poll AT a few times, then prove it with a longer reply
+        let mut answers = false;
+        for _ in 0..SWITCH_AT_ATTEMPTS {
+            if self.client.send(&general::AT).await.is_ok() {
+                answers = true;
+                break;
+            }
+        }
+        let proven = answers
             && self
                 .client
                 .send(&general::IdentificationInformation)

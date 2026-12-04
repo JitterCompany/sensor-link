@@ -1,0 +1,39 @@
+2026-12-04T09:42:36.455 host# run accept_qpowd
+2026-12-04T09:42:36.456 host> !uart 0
+2026-12-04T09:42:36.482 fw 297327.0 # ok !uart 0
+2026-12-04T09:42:36.482 host> !vcc 0
+2026-12-04T09:42:36.495 fw 297352.3 # ok !vcc 0
+2026-12-04T09:42:36.495 host# phase off
+2026-12-04T09:42:39.503 host> !statusp 5
+2026-12-04T09:42:39.528 fw 300370.2 # ok !statusp 5
+2026-12-04T09:42:39.529 host> !vcc 1
+2026-12-04T09:42:39.540 fw 300395.7 # ok !vcc 1
+2026-12-04T09:42:39.540 host> !uart 1
+2026-12-04T09:42:39.565 fw 300405.9 # ok !uart 1
+2026-12-04T09:42:39.565 host# phase before_press
+2026-12-04T09:42:44.565 host# phase press
+2026-12-04T09:42:44.565 host> !pwrkey 600
+2026-12-04T09:42:44.579 fw 305428.6 # pwrkey press 600 ms
+2026-12-04T09:42:45.180 fw 306028.8 # ok !pwrkey 600
+2026-12-04T09:42:51.370 fw 312208.6 S status_pin=high module=on
+2026-12-04T09:42:52.156 fw 313009.7 < RDY
+2026-12-04T09:42:52.156 host# phase rdy
+2026-12-04T09:42:52.156 host# phase qpowd
+2026-12-04T09:42:52.156 host> AT+QPOWD
+2026-12-04T09:42:52.171 fw 313014.9 > AT+QPOWD
+2026-12-04T09:42:52.171 fw 313018.9 < AT+QPOWD
+2026-12-04T09:42:52.171 fw 313019.0 < OK
+2026-12-04T09:42:52.171 host# poll 'AT+QPOWD' matched after 1 tries
+2026-12-04T09:42:52.172 host# phase qpowd_accepted
+2026-12-04T09:42:53.384 fw 314233.1 < POWERED DOWN
+2026-12-04T09:42:53.384 host# phase powered_down
+2026-12-04T09:42:55.932 fw 316785.0 S status_pin=low module=off
+2026-12-04T09:43:03.390 host> !status
+2026-12-04T09:43:03.417 fw 324248.3 S status_pin=low module=off
+2026-12-04T09:43:03.417 fw 324248.4 # ok !status
+2026-12-04T09:43:03.418 host# phase tail_end
+2026-12-04T09:43:03.418 host> !uart 0
+2026-12-04T09:43:03.444 fw 324273.9 # ok !uart 0
+2026-12-04T09:43:03.444 host> !vcc 0
+2026-12-04T09:43:03.457 fw 324299.2 # ok !vcc 0
+2026-12-04T09:43:03.458 host# done

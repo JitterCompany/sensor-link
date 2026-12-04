@@ -153,14 +153,16 @@ fn verify(args: &[String]) -> Result<()> {
     println!("Attaching to {} at {} kHz", t.chip, t.swd_speed_khz);
     let mut session = flash::attach(&t.chip, t.swd_speed_khz)?;
     if args.iter().any(|a| a == "--flash") {
-        for elf in [&artifacts.bootloader, firmware] {
-            println!("Flashing {}", elf.name);
-            flash::flash_elf(&mut session, &elf.path, |f| {
-                print!("\r  {:>3.0}%", f * 100.0);
-                let _ = std::io::Write::flush(&mut std::io::stdout());
-            })?;
-            println!();
-        }
+        let progress = |f: f32| {
+            print!("\r  {:>3.0}%", f * 100.0);
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+        };
+        println!("Flashing {}", artifacts.bootloader.name);
+        flash::flash_elf(&mut session, &artifacts.bootloader.path, progress)?;
+        println!();
+        println!("Flashing {}", firmware.name());
+        flash::flash_firmware(&mut session, firmware, progress)?;
+        println!();
     }
 
     println!("Reset + RTT at {:#x}", t.rtt_address);

@@ -124,6 +124,16 @@ mod tests {
             vbus: channel(20.0),
             ibus: channel(30.0),
             vsys: channel(40.0),
+            pm1: channel(50.0),
+            pm2_5: channel(60.0),
+            pm4: channel(70.0),
+            pm10: channel(80.0),
+            humidity: channel(90.0),
+            ambient_temperature: channel(100.0),
+            voc_index: channel(110.0),
+            nox_index: channel(120.0),
+            co2: channel(130.0),
+            hcho: channel(140.0),
         }
     }
 
@@ -142,6 +152,16 @@ mod tests {
                 vbus: Some(21.0),
                 ibus: Some(31.0),
                 vsys: Some(41.0),
+                pm1: Some(51.0),
+                pm2_5: Some(61.0),
+                pm4: Some(71.0),
+                pm10: Some(81.0),
+                humidity: Some(91.0),
+                ambient_temperature: Some(101.0),
+                voc_index: Some(111.0),
+                nox_index: Some(121.0),
+                co2: Some(131.0),
+                hcho: Some(141.0),
             }
         );
     }
@@ -438,6 +458,16 @@ pub(crate) struct MeasurementDataRow {
     pub vbus: Option<f32>,
     pub ibus: Option<f32>,
     pub vsys: Option<f32>,
+    pub pm1: Option<f32>,
+    pub pm2_5: Option<f32>,
+    pub pm4: Option<f32>,
+    pub pm10: Option<f32>,
+    pub humidity: Option<f32>,
+    pub ambient_temperature: Option<f32>,
+    pub voc_index: Option<f32>,
+    pub nox_index: Option<f32>,
+    pub co2: Option<f32>,
+    pub hcho: Option<f32>,
 }
 
 /// A channel value as stored: non-finite (NaN, +/-inf) means "no measurement".
@@ -467,6 +497,16 @@ impl MeasurementDataRow {
                     vbus: measured(*data.vbus.get(i)?),
                     ibus: measured(*data.ibus.get(i)?),
                     vsys: measured(*data.vsys.get(i)?),
+                    pm1: measured(*data.pm1.get(i)?),
+                    pm2_5: measured(*data.pm2_5.get(i)?),
+                    pm4: measured(*data.pm4.get(i)?),
+                    pm10: measured(*data.pm10.get(i)?),
+                    humidity: measured(*data.humidity.get(i)?),
+                    ambient_temperature: measured(*data.ambient_temperature.get(i)?),
+                    voc_index: measured(*data.voc_index.get(i)?),
+                    nox_index: measured(*data.nox_index.get(i)?),
+                    co2: measured(*data.co2.get(i)?),
+                    hcho: measured(*data.hcho.get(i)?),
                 })
             })
             .collect()

@@ -303,6 +303,27 @@ pub fn disable_rst_spi1() {
     });
 }
 
+/// Enable the peripheral clock for the I2C1 peripheral
+/// And resets the peripheral
+pub fn enable_rst_i2c1() {
+    free(|_| {
+        unsafe {
+            enable_clock!(APB1ENR1, I2C1EN);
+            reset_periph!(APB1RSTR1, I2C1RST);
+        };
+    });
+}
+
+/// Reset I2C1 and disable its clock
+pub fn disable_rst_i2c1() {
+    free(|_| {
+        unsafe {
+            reset_periph!(APB1RSTR1, I2C1RST);
+            disable_clock!(APB1ENR1, I2C1EN);
+        };
+    });
+}
+
 /// Enable the peripheral clock for the I2C3 peripheral
 /// And resets the peripheral
 pub fn enable_rst_i2c3() {

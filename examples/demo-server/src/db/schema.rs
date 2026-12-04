@@ -30,6 +30,16 @@ diesel::table! {
         vbus -> Nullable<Float4>,
         ibus -> Nullable<Float4>,
         vsys -> Nullable<Float4>,
+        pm1 -> Nullable<Float4>,
+        pm2_5 -> Nullable<Float4>,
+        pm4 -> Nullable<Float4>,
+        pm10 -> Nullable<Float4>,
+        humidity -> Nullable<Float4>,
+        ambient_temperature -> Nullable<Float4>,
+        voc_index -> Nullable<Float4>,
+        nox_index -> Nullable<Float4>,
+        co2 -> Nullable<Float4>,
+        hcho -> Nullable<Float4>,
     }
 }
 

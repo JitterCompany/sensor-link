@@ -47,6 +47,16 @@ mod tests {
             DemoChannel::Vbus => &parsed.vbus,
             DemoChannel::Ibus => &parsed.ibus,
             DemoChannel::Vsys => &parsed.vsys,
+            DemoChannel::Pm1 => &parsed.pm1,
+            DemoChannel::Pm2_5 => &parsed.pm2_5,
+            DemoChannel::Pm4 => &parsed.pm4,
+            DemoChannel::Pm10 => &parsed.pm10,
+            DemoChannel::Humidity => &parsed.humidity,
+            DemoChannel::AmbientTemperature => &parsed.ambient_temperature,
+            DemoChannel::VocIndex => &parsed.voc_index,
+            DemoChannel::NoxIndex => &parsed.nox_index,
+            DemoChannel::Co2 => &parsed.co2,
+            DemoChannel::Hcho => &parsed.hcho,
         })
     }
 
@@ -61,7 +71,7 @@ mod tests {
         use demo_protocol::server::parse_data;
 
         // Test with various sample counts
-        const TEST_CASES: &[usize] = &[1, 5, 10, 50, MAX_LEN];
+        const TEST_CASES: &[usize] = &[1, 5, 10, MAX_LEN / 2, MAX_LEN];
 
         for &num_samples in TEST_CASES {
             let timestamp = 1_234_567_890;

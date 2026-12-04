@@ -15,13 +15,96 @@ use crate::{
     rtic_device::i2c,
 };
 
-static WAKER: AtomicWaker = AtomicWaker::new();
+/// One waker per supported peripheral, indexed by [`Bus`]
+static WAKERS: [AtomicWaker; 2] = [AtomicWaker::new(), AtomicWaker::new()];
+
+/// The I2C peripherals this driver supports
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bus {
+    /// The SL23 extension connector (`IO_13` SCL, `IO_14` SDA)
+    I2c1,
+    /// The battery charger
+    I2c3,
+}
+
+impl Bus {
+    fn registers(self) -> *const i2c::RegisterBlock {
+        match self {
+            Bus::I2c1 => i2c::I2C1,
+            Bus::I2c3 => i2c::I2C3,
+        }
+    }
+
+    fn waker(self) -> &'static AtomicWaker {
+        &WAKERS[self as usize]
+    }
+
+    fn enable_clock(self) {
+        match self {
+            Bus::I2c1 => rcc::enable_rst_i2c1(),
+            Bus::I2c3 => rcc::enable_rst_i2c3(),
+        }
+    }
+
+    fn disable_clock(self) {
+        match self {
+            Bus::I2c1 => rcc::disable_rst_i2c1(),
+            Bus::I2c3 => rcc::disable_rst_i2c3(),
+        }
+    }
+}
+
+/// Bus speed, with the timing limits of the I2C spec (UM10204 table 10)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speed {
+    /// 100 kHz
+    Standard,
+    /// 400 kHz
+    Fast,
+}
+
+struct Timing {
+    low_min_ns: u32,
+    high_min_ns: u32,
+    fall_max_ns: u32,
+    rise_max_ns: u32,
+    setup_min_ns: u32,
+    period_min_ns: u32,
+}
+
+impl Speed {
+    const fn timing(self) -> Timing {
+        match self {
+            Speed::Standard => Timing {
+                low_min_ns: 4700,
+                high_min_ns: 4000,
+                fall_max_ns: 300,
+                rise_max_ns: 1000,
+                setup_min_ns: 250,
+                period_min_ns: 10_000,
+            },
+            Speed::Fast => Timing {
+                low_min_ns: 1300,
+                high_min_ns: 600,
+                fall_max_ns: 300, // Measured on prototype: < 20ns
+                rise_max_ns: 300, // Measured on prototype: requires <= 4.12K pullups
+                setup_min_ns: 100,
+                period_min_ns: 2500,
+            },
+        }
+    }
+}
+
+/// The alternate function of I2C1..3 on every pin the board uses
+const I2C_AF: u8 = 4;
 
 pub struct I2C {
-    _sda: gpio::Pin,
-    _scl: gpio::Pin,
+    sda: gpio::Pin,
+    scl: gpio::Pin,
 
     peripheral: i2c::Instance,
+    bus: Bus,
+    speed: Speed,
     periph_clock_hz: u32,
     enabled: bool,
 }
@@ -69,74 +152,98 @@ enum End {
 
 /// I2C driver implementing `Suspend` and `embedded_hal_async::i2c::I2C`
 ///
-/// Note that this driver assumes a fixed baudrate and requires peripheral `I2C3`.
+/// Supports `I2C1` and `I2C3`, each at a fixed [`Speed`].
 /// This driver is intended to use through two traits:
 /// - `Suspend` for enabling/disabling the I2C peripheral
 /// - `embedded_hal_async::i2c::I2C` for the I2C data transactions
 impl I2C {
     /// Create a new I2C instance
     ///
-    /// Note: expects I2C3 (panics if called with the wrong instance)
-    ///
-    /// ## Safety
-    ///
-    /// No more than one instance of this driver should be created. Which should not
-    /// be possible if the assumption holds that only one I2C3 peripheral instance can exist
-    /// (since we take ownership of it)
-    pub fn new(peripheral: i2c::Instance, sda: gpio::Pin, scl: gpio::Pin, clocks: &Clocks) -> Self {
-        // Note: if more peripherals are ever supported, make sure each has a dedicated waker!
-        if peripheral.deref() as *const _ != i2c::I2C3 {
-            panic!("I2C must be I2C3");
-        }
+    /// Panics on a peripheral other than I2C1 or I2C3. Taking ownership of the
+    /// instance keeps it to one driver per peripheral, which the per-bus waker
+    /// relies on.
+    pub fn new(
+        peripheral: i2c::Instance,
+        sda: gpio::Pin,
+        scl: gpio::Pin,
+        clocks: &Clocks,
+        speed: Speed,
+    ) -> Self {
+        let registers = peripheral.deref() as *const _;
+        let bus = if registers == i2c::I2C1 {
+            Bus::I2c1
+        } else if registers == i2c::I2C3 {
+            Bus::I2c3
+        } else {
+            panic!("I2C must be I2C1 or I2C3");
+        };
 
         Self {
-            _sda: sda,
-            _scl: scl,
+            sda,
+            scl,
             peripheral,
+            bus,
+            speed,
             periph_clock_hz: clocks.pclk1().raw(),
             enabled: false,
         }
     }
 
-    fn configure_timing_400khz(&mut self) {
+    /// Whether both lines read high against the MCU's pull-downs: a device on
+    /// the bus supplies the pull-ups. For a bus whose pull-ups sit on a
+    /// removable module, as on SL23.
+    ///
+    /// Panics while the driver is resumed: the pins leave their alternate
+    /// function for a few microseconds.
+    pub fn lines_pulled_up(&mut self) -> bool {
+        assert!(!self.enabled, "I2C must be suspended");
+        let mut high = true;
+        for pin in [&mut self.sda, &mut self.scl] {
+            pin.mode(gpio::PinMode::Input);
+            pin.set_pullup(gpio::PullupConfig::Pulldown);
+            // ~40 kΩ into pin capacitance settles well within this
+            crate::busy_wait_delay_us(5);
+            high &= pin.is_high();
+            pin.set_pullup(gpio::PullupConfig::None);
+            pin.mode(gpio::PinMode::Alt(I2C_AF));
+        }
+        high
+    }
+
+    fn configure_timing(&mut self) {
         // RM0432 Rev9, table 343: prescale down to ca 8MHz (125ns ticks)
         let prescaler = (self.periph_clock_hz / 8_000_000).min(16).max(1);
         let ns_per_tick = 1_000_000_000 / (self.periph_clock_hz / prescaler);
         let ns_per_periph_tick = ns_per_tick / prescaler;
 
-        // I2C timings (I2C fastmode spec)
-        const I2C_LOW_TIME_MIN_NS: u32 = 1300;
-        const I2C_HIGH_TIME_MIN_NS: u32 = 600;
-        const I2C_FALLTIME_MAX_NS: u32 = 300; // Measured on prototype: < 20ns
-        const I2C_RISETIME_MAX_NS: u32 = 300; // Measured on prototype: requires <= 4.12K pullups
-        const I2C_SETUP_MIN_NS: u32 = 100;
-        const I2C_TOTAL_INTERVAL_MIN_NS: u32 = 2500; // 1/2500ns = 400kHz
+        let t = self.speed.timing();
 
         // Fall time: RM0432 Rev9, page 1651
         //
         // SDADEL time >= fall_max - hold_min - filter_min - 2 cycles.
         // (hold_min=0 for I2C)
         const ANALOG_FILTER_MIN_NS: u32 = 50; // Datasheet 6.3.30
-        let sdadel_min_ns = I2C_FALLTIME_MAX_NS
+        let sdadel_min_ns = t
+            .fall_max_ns
             .saturating_sub(ANALOG_FILTER_MIN_NS)
             .saturating_sub(2 * ns_per_periph_tick);
 
         // Rise time: RM0432 Rev9, page 1651
         // SCLDEL time >= rise_max + setup_min
-        const SCLDEL_MIN_NS: u32 = I2C_RISETIME_MAX_NS + I2C_SETUP_MIN_NS;
+        let scldel_min_ns = t.rise_max_ns + t.setup_min_ns;
 
-        // Frequency limit to 400 kHz: with fast rise/fall times, the effective bitrate could exceed the maximum (e.g. > 400kHz for fast mode)
+        // Frequency limit (e.g. 400 kHz): with fast rise/fall times, the effective bitrate could exceed the maximum (e.g. > 400kHz for fast mode)
         // This guarantees that the interval will be > I2C_TOTAL_INTERVAL_MS as the rise/fall time will be faster than zero.
         let t_overhead_min = 4 * ns_per_periph_tick + 2 * ANALOG_FILTER_MIN_NS;
-        let t_total_min = I2C_LOW_TIME_MIN_NS + I2C_HIGH_TIME_MIN_NS + t_overhead_min;
-        let t_extra = I2C_TOTAL_INTERVAL_MIN_NS.saturating_sub(t_total_min);
-        let high_time_ns = I2C_HIGH_TIME_MIN_NS + t_extra;
+        let t_total_min = t.low_min_ns + t.high_min_ns + t_overhead_min;
+        let t_extra = t.period_min_ns.saturating_sub(t_total_min);
+        let high_time_ns = t.high_min_ns + t_extra;
 
         // Calculate timings from nanoseconds to I2C clock ticks (after prescaler)
-        let scll_ticks = div_ceil(I2C_LOW_TIME_MIN_NS, ns_per_tick);
+        let scll_ticks = div_ceil(t.low_min_ns, ns_per_tick);
         let sclh_ticks = div_ceil(high_time_ns, ns_per_tick);
         let sdadel_ticks = div_ceil(sdadel_min_ns, ns_per_tick);
-        let scldel_ticks = div_ceil(SCLDEL_MIN_NS, ns_per_tick);
+        let scldel_ticks = div_ceil(scldel_min_ns, ns_per_tick);
 
         // Note: total frequence will be scll + sclh + 4*ns_per_periph_tick + rise/fall times.
         // SCLL will effectively never be smaller than (SDADEL + SCLDEL + 1) due to clock stretching
@@ -164,7 +271,7 @@ impl I2C {
 
     fn enable(&mut self) {
         // Enable peripheral clock
-        rcc::enable_rst_i2c3();
+        self.bus.enable_clock();
 
         // RM0432 Rev9, Fig 462:
         // 1. clear PE bit
@@ -178,7 +285,7 @@ impl I2C {
         );
 
         // 3. configure PRESC, SDADEL, SCLDEL, SCLH, SCLL
-        self.configure_timing_400khz();
+        self.configure_timing();
 
         // 4. Configure NOSTRETCH
         modify_reg!(i2c, self.peripheral, CR1,
@@ -189,7 +296,7 @@ impl I2C {
         modify_reg!(i2c, self.peripheral, CR1, PE: 1);
         while read_reg!(i2c, self.peripheral, CR1, PE != 1) {}
 
-        // (Unmasking the I2C3_ER+I2C3_EV vectors in NVIC and mapping them to Self::isr() is done by application)
+        // (Unmasking the I2Cx_ER+I2Cx_EV vectors in NVIC and mapping them to Self::isr() is done by application)
         self.enabled = true;
     }
 
@@ -206,7 +313,7 @@ impl I2C {
         while read_reg!(i2c, self.peripheral, CR1, PE != 0) {}
 
         // Stop peripheral clock
-        rcc::disable_rst_i2c3();
+        self.bus.disable_clock();
 
         self.enabled = false;
     }
@@ -293,7 +400,7 @@ impl I2C {
 
     async fn wait_untill(&mut self, event: Event) -> Result<(), Error> {
         poll_fn(|cx| {
-            WAKER.register(cx.waker());
+            self.bus.waker().register(cx.waker());
 
             // 1. Return any unhandled error that has already occurred
             if read_reg!(i2c, self.peripheral, ISR, TIMEOUT != 0) {
@@ -338,8 +445,8 @@ impl I2C {
             }
 
             // 3. Setup IRQ to wake us when a relevant event hapens
-            interrupt::free(|_| unsafe {
-                modify_reg!(i2c, I2C3, CR1,
+            interrupt::free(|_| {
+                modify_reg!(i2c, self.peripheral, CR1,
                     ERRIE: 1,
                     NACKIE: 1,
                     TXIE: u32::from(event == Event::TXDREmpty),
@@ -417,16 +524,18 @@ impl I2C {
         Ok(())
     }
 
-    /// ISR function: must be called from the I2C3 Interrupt handler
+    /// ISR function: must be called from both interrupt handlers (EV and ER)
+    /// of `bus`
     ///
     /// ## Safety
     ///
     /// This function is marked unsafe because it must be called from the correct interrupt handler only.
-    pub unsafe fn isr() {
+    pub unsafe fn isr(bus: Bus) {
+        let registers = bus.registers();
         // Disable interrupts and wake the waker.
         // The waker will re-enable interrupts if it wants to await them
         interrupt::free(|_| unsafe {
-            modify_reg!(i2c, I2C3, CR1,
+            modify_reg!(i2c, registers, CR1,
                 ERRIE: 0,
                 TCIE: 0,
                 STOPIE: 0,
@@ -436,7 +545,7 @@ impl I2C {
                 TXIE: 0
             )
         });
-        WAKER.wake();
+        bus.waker().wake();
     }
 }
 

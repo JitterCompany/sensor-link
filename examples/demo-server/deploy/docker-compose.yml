@@ -95,6 +95,31 @@ services:
       - "traefik.docker.network=proxy-network"
     logging: *default-logging
 
+  # The db-admin page, only with db-admin in COMPOSE_PROFILES. Published on the
+  # host's loopback only: reach it over an SSH tunnel (../tools/db-admin/README.md).
+  db-admin:
+    build: ./db-admin
+    profiles: [db-admin]
+    restart: unless-stopped
+    environment:
+      BIND_ADDR: 0.0.0.0
+      PORT: 8090
+      PGHOST: timescaledb
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    # The directory, not the two files: a file mount keeps the old inode, so
+    # an rsync or editor that replaces the file would not reach the container.
+    volumes:
+      - ./db-admin:/app:ro
+    ports:
+      - "127.0.0.1:${DB_ADMIN_PORT:-8090}:8090"
+    depends_on:
+      - timescaledb
+    networks:
+      - db-network
+    logging: *default-logging
+
   # Only with COMPOSE_PROFILES=traefik in .env, when ports 80 and 443 are free
   traefik:
     image: traefik:v3.7.19

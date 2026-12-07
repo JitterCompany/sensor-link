@@ -27,11 +27,8 @@ curl localhost:8087/api/v1/status
 ```
 
 Then point devices (or `demo-mock-device`) at `localhost:1884`, and manage them
-with [tools/db-admin](tools/db-admin/):
-
-```sh
-tools/db-admin/db-admin.py   # http://127.0.0.1:8088
-```
+with [tools/db-admin](tools/db-admin/) at <http://localhost:8088>, which comes
+up with the dev stack.
 
 More in [dev/README.md](dev/README.md).
 

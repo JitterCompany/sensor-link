@@ -69,9 +69,10 @@ cargo run
 # three simulated devices, in another terminal
 cargo run -p demo-mock-device -- -n 3 --port 1884
 
-# change settings or send commands
-tools/db-admin/db-admin.py   # http://127.0.0.1:8088
 ```
+
+Change settings or send commands with db-admin at <http://localhost:8088>,
+which comes up with the dev stack.
 
 ## Run it on the board
 

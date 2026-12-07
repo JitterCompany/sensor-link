@@ -33,5 +33,25 @@ services:
     volumes:
       - ./firmwares:/usr/share/nginx/html/fw:ro
 
+  # The db-admin page at http://localhost:8088. The tool is mounted from the
+  # repo, so a page edit shows at the next load; restart for db-admin.py.
+  db-admin:
+    build: ../deploy/db-admin
+    # It exits when the database is not up yet
+    restart: on-failure
+    environment:
+      BIND_ADDR: 0.0.0.0
+      PORT: 8088
+      PGHOST: timescaledb
+      PGDATABASE: demo
+      PGUSER: demo
+      PGPASSWORD: demo
+    volumes:
+      - ../tools/db-admin:/app:ro
+    ports:
+      - "127.0.0.1:8088:8088"
+    depends_on:
+      - timescaledb
+
 volumes:
   timescaledb-dev-data:

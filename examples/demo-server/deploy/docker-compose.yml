@@ -101,6 +101,8 @@ services:
     build: ./db-admin
     profiles: [db-admin]
     restart: unless-stopped
+    # Python as PID 1 ignores SIGTERM, a stop would wait for the kill
+    init: true
     environment:
       BIND_ADDR: 0.0.0.0
       PORT: 8090

@@ -54,16 +54,30 @@ Notes:
 ## Running on the server
 
 The deploy stack runs it with `db-admin` in `COMPOSE_PROFILES`, published on
-the host's loopback (`127.0.0.1:$DB_ADMIN_PORT`, 8090). The SSH login is the
-access control, nothing is exposed to the internet.
+the host's loopback (`127.0.0.1:$DB_ADMIN_PORT`, 8090). Nothing is exposed to
+the internet, but the page has no login and acts as the database owner, so
+anything that reaches the host's loopback can use it:
 
-One-time setup, in the stack directory on the host:
+- every local account and process on the host,
+- every SSH login that may forward ports, not only the stack's user.
+
+That suits a host with one admin. On a shared host, restrict forwarding
+(`AllowTcpForwarding`, `PermitOpen` in `sshd_config`).
+
+Docker 28.3.3 or newer: older versions let hosts on the same network segment
+reach ports published on `127.0.0.1`
+([28.0.0](https://docs.docker.com/engine/release-notes/28/), and after a
+firewalld reload until 28.3.3, CVE-2025-54388).
+
+One-time setup. From `examples/demo-server` on your machine:
 
 ```sh
-cp <repo>/examples/demo-server/tools/db-admin/{db-admin.py,index.html} db-admin/
-# in .env: add db-admin to COMPOSE_PROFILES
-docker compose up -d --build db-admin
+ssh demo@host mkdir -p db-admin
+scp deploy/db-admin/Dockerfile tools/db-admin/{db-admin.py,index.html} demo@host:db-admin/
 ```
+
+Then in the stack directory on the host, add db-admin to `COMPOSE_PROFILES`
+in `.env` and run `docker compose up -d --build db-admin`.
 
 - To update, copy the two files again. A new `index.html` shows at the next
   page load, a new `db-admin.py` after `docker compose restart db-admin`.

@@ -68,7 +68,6 @@ cargo run
 
 # three simulated devices, in another terminal
 cargo run -p demo-mock-device -- -n 3 --port 1884
-
 ```
 
 Change settings or send commands with db-admin at <http://localhost:8088>,

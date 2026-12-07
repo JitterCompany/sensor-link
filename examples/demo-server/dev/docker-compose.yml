@@ -1,6 +1,6 @@
 # Local dev environment: MQTT broker (no TLS, anonymous) + TimescaleDB, plus
-# nginx serving the firmware images. Non-default host ports to avoid clashing
-# with local services.
+# nginx serving the firmware images and the db-admin page. Non-default host
+# ports to avoid clashing with local services.
 # An explicit project name, so the volume does not collide with other projects
 # that also keep their compose file in a `dev/` directory.
 name: demo-dev
@@ -39,6 +39,8 @@ services:
     build: ../deploy/db-admin
     # It exits when the database is not up yet
     restart: on-failure
+    # Python as PID 1 ignores SIGTERM, a stop would wait for the kill
+    init: true
     environment:
       BIND_ADDR: 0.0.0.0
       PORT: 8088

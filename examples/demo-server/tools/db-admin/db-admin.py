@@ -133,7 +133,7 @@ MEASUREMENT_CHANNELS = (
 
 # The bucketing below keeps a window under this, so the cap only ever trips on
 # unexpected data. It keeps a runaway device from pulling an unbounded result
-# set through the SSH pipe into the browser.
+# set into the browser.
 MEASUREMENT_ROW_LIMIT = 20000
 
 # Longest range the page may ask for: a week, with slack for the 25 h day of a
@@ -141,7 +141,7 @@ MEASUREMENT_ROW_LIMIT = 20000
 MEASUREMENT_MAX_SPAN_S = 8 * 24 * 3600
 
 # A range is averaged into time buckets sized to leave about this many rows,
-# so a day at 1 SPS does not push 86 400 rows through the pipe. An hour keeps
+# so a day at 1 SPS does not push 86 400 rows to the browser. An hour keeps
 # its 1 s buckets, which pass the samples through as they are.
 MEASUREMENT_TARGET_POINTS = 4000
 
@@ -525,13 +525,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    # flush: stdout is block-buffered when redirected, and serve_forever() never
-    # returns, so unflushed startup lines would never show up in a log file.
     try:
         info = query_json("SELECT current_database() AS db, current_user AS usr")
     except SqlError as err:
         sys.exit(f"cannot reach the database: {err}")
     host = os.environ.get("PGHOST", "the default host")
+    # flush: stdout is block-buffered when redirected, and serve_forever() never
+    # returns, so unflushed startup lines would never show up in a log file.
     print(f"connected to {info[0]['db']} on {host} as {info[0]['usr']}", flush=True)
     print(f"listening on http://{BIND_ADDR}:{PORT}", flush=True)
     ThreadingHTTPServer((BIND_ADDR, PORT), Handler).serve_forever()

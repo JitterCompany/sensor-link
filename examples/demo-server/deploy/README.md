@@ -32,9 +32,11 @@ demo-server/config/            ca.pem, demo-server.cert, demo-server.key
 mosquitto/certs/               ca.pem, broker.cert, broker.key
 firmwares/                     signed .bin.sig.b64 images
 traefik/acme.json              empty file, chmod 600 (Traefik only)
-db-admin/db-admin.py           from ../tools/db-admin (db-admin only)
-db-admin/index.html            from ../tools/db-admin (db-admin only)
 ```
+
+For the optional db-admin page, also copy `db-admin.py` and `index.html`
+from `../tools/db-admin` into `db-admin/` on the host, see
+[its README](../tools/db-admin/README.md#running-on-the-server).
 
 Then `docker compose up -d`.
 

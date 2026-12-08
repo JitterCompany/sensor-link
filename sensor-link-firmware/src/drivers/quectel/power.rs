@@ -83,8 +83,7 @@ impl<EP: StatefulOutputPin, RP: OutputPin> ModemPower for SlModemSlot<EP, RP> {
         self.enable.set_high().ok();
         self.perst.set_high().ok();
 
-        // PSU settling delay before the driver resumes the UART:
-        // the modem must be powered before TX goes high.
+        // The modem must be powered before TX goes high.
         delay_ms(2).await;
     }
 
@@ -149,9 +148,8 @@ impl<EP: StatefulOutputPin, PK: OutputPin, RP: OutputPin, SP: InputPin> ModemPow
         delay_ms(600).await;
         self.pwrkey.set_low().ok();
 
-        // Diagnostic only: STATUS is not used to gate the power-on, the
-        // driver awaits the RDY URC instead. Note: behind an inverting level
-        // shifter STATUS reads low while the modem is on.
+        // Logged only. The driver polls AT instead. Whether STATUS reads high or
+        // low while the module is on depends on the board's level shifter.
         log::debug!(target: "quectel", "STATUS pin high: {:?}", self.status.is_high());
     }
 

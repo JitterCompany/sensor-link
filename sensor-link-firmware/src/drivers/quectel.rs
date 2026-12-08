@@ -116,9 +116,9 @@ const POWERDOWN_SILENT_ATTEMPTS: u32 = 5;
 /// Wait after `POWERED DOWN` before cutting the supply. Quectel asks 3 s for the
 /// EG91xN; an EC21 stays busy for about 2.5 s after the URC.
 const POWERED_DOWN_SETTLE_MS: u32 = 3_000;
-/// After the module answered during boot: how long its RDY may still be in flight
+/// After the module answered during boot: how long its RDY may still be in flight.
 const RDY_DRAIN_MS: u32 = 500;
-/// AT attempts at a new baud rate before it counts as failed
+/// AT attempts at a new baud rate before it counts as failed.
 const SWITCH_AT_ATTEMPTS: usize = 4;
 
 pub struct Credentials {
@@ -143,9 +143,9 @@ pub struct Quectel<W: Write, R: Read + ErrorReport + Suspendable, V: ModemPower,
 
     apn: apn::APN,
 
-    /// The rate the module last answered at
+    /// The rate the module last answered at.
     baudrate_determined: Option<u32>,
-    /// The module found by `ATI`, once identified
+    /// The module found by `ATI`, once identified.
     module: Option<Module>,
     /// Rates that could not be proven since the MCU started
     failed_baudrates: Vec<u32, 3>,
@@ -279,6 +279,7 @@ where
     pub async fn initialize(&mut self) -> Result<(), Error<atat::Error>> {
         // Turn on modem only if it is not already on
         let booting = self.turn_on().await;
+        self.module = None;
 
         let boot_timeout_ms = if booting {
             UrcVariant::ModemReady.timeout()
@@ -287,7 +288,7 @@ where
         };
         self.find_baudrate(boot_timeout_ms).await?;
         if booting {
-            // RDY came at the rate the module answers at, or was lost at another rate
+            // RDY came at the rate the module answers at, or was lost at another rate.
             let _ = self
                 .inner_await_urc(UrcVariant::ModemReady)
                 .with_timeout_ms(RDY_DRAIN_MS)
@@ -361,10 +362,9 @@ where
         self.module
     }
 
-    /// Find the rate the module answers at: the last one that worked, then every
-    /// rate of the fixed set. Keeps trying
-    /// for `boot_timeout_ms`, so a booting module is found at whatever rate it
-    /// boots at, without relying on its RDY at a guessed rate.
+    /// Find the rate the module answers at: the last one that worked, then the fixed set.
+    /// Retries for `boot_timeout_ms`, so a booting module is found at any rate.
+    /// Does not rely on its RDY at a guessed rate.
     async fn find_baudrate(&mut self, boot_timeout_ms: u32) -> Result<u32, Error<atat::Error>> {
         let started = now();
         let rates = module::probe_rates(self.baudrate_determined);
@@ -374,8 +374,11 @@ where
                 delay_ms(1).await;
 
                 let cmd = general::AT;
-                // The first answer can carry bit errors from the rate switch: confirm it
-                if self.client.send(&cmd).await.is_ok() && self.client.send(&cmd).await.is_ok() {
+                // The first command after a rate change can be lost or garbled. So
+                // a rate gets two tries, and an answer is confirmed with one more.
+                let answered =
+                    self.client.send(&cmd).await.is_ok() || self.client.send(&cmd).await.is_ok();
+                if answered && self.client.send(&cmd).await.is_ok() {
                     log::debug!(target: "quectel", "Modem answers at {rate} baud");
                     self.baudrate_determined = Some(rate);
                     return Ok(rate);
@@ -435,7 +438,7 @@ where
         delay_ms(500).await;
 
         // The first one or two commands after a rate change can be lost (seen on
-        // the EG915N): poll AT a few times, then prove it with a longer reply
+        // the EG915N). Poll AT a few times, then prove the rate with a longer reply.
         let mut answers = false;
         for _ in 0..SWITCH_AT_ATTEMPTS {
             if self.client.send(&general::AT).await.is_ok() {
@@ -461,12 +464,11 @@ where
 
         // Now we're pretty sure the baudrates agree. We can persist the settings
         let cmd = general::StoreBaudrate;
-        if let Err(err) = self.client.send(&cmd).await.map_err(Error::Client) {
-            log::error!(target: "quectel","Failed to store baudrate: {err:?}");
+        match self.client.send(&cmd).await {
+            Ok(_) => log::info!(target: "quectel","Baudrate stored in modem"),
             // We can try again next power cycle.
+            Err(err) => log::error!(target: "quectel","Failed to store baudrate: {err:?}"),
         }
-
-        log::info!(target: "quectel","Baudrate stored in modem");
 
         Ok(())
     }

@@ -9,10 +9,13 @@ use super::DEFAULT_BAUDRATE;
 /// A Quectel module, identified from the model line of `ATI`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Module {
+    /// EC21, any region variant
     Ec21,
+    /// EC25, any region variant
     Ec25,
+    /// EG915N, any region variant
     Eg915n,
-    /// A model the driver does not know. It runs with [`Module::Other`]'s fallback parameters.
+    /// A model the driver does not know. It runs with fallback parameters.
     Other,
 }
 
@@ -23,7 +26,7 @@ pub(crate) const BAUDRATES: [u32; 3] = [DEFAULT_BAUDRATE, 921_600, 3_000_000];
 
 /// What the driver does differently per module. Facts of the module, not of the host.
 pub(crate) struct ModuleParams {
-    /// The fastest rate of [`BAUDRATES`] the module supports
+    /// The fastest rate of [`BAUDRATES`] the module supports.
     pub max_baudrate: u32,
 }
 

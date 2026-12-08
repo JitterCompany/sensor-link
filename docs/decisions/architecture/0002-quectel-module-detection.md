@@ -76,7 +76,7 @@ On every power-on the driver:
    module answers or the boot timeout ends. It does not wait for `RDY`: that comes at the
    module's stored rate, which the driver may not know after an MCU restart.
 2. Sends `ATI` and maps the model line (`EC21-E`, `EG915N`, ...) to a `Module`.
-   - Not in the accepted set: `Error::WrongModule`.
+   - Not in the accepted set: `Error::UnsupportedModem`.
    - `Other` on a slot: warn, and run fallback parameters: 115200, no `AT+IPR`, the longest
      waits of all known modules. The AT commands the driver uses are common to Quectel LTE
      modules, so the device most likely comes online. It can then report the model and receive
@@ -94,14 +94,16 @@ attempts. This is option B of #69: the fast rate is stored, so the next boot sta
   115200 and it switches again: one `AT+IPR` per boot.
 - A host that cannot run a rate could get a cap on its power type. None needs one so far.
 
-Until the module is known, the driver uses the longest boot timeout and the longest wait after
-`POWERED DOWN` of the accepted modules. `Quectel::module()` returns the detected module for logs
+The boot timeout (20 s) and the wait after `POWERED DOWN` (3 s) are the same for every module:
+the longest of the known modules. So they need no module, and `ModuleParams` holds only the
+fastest baud rate for now. `Quectel::module()` returns the detected module for logs
 and telemetry.
 
 To power off, the driver:
 
 1. Sends `AT+QPOWD=1`. On `ERROR` or no reply it sends it again, once per second, and sends no
-   other AT command in between.
+   other AT command in between. After 5 attempts in a row with no reply at all, the module has
+   stopped talking, and the driver cuts the supply.
 2. Waits for `POWERED DOWN`, then 3 s more, then cuts the supply.
 3. Cuts the supply anyway 65 s after the first `AT+QPOWD=1`, with or without `OK` or the URC.
    The 65 s is Quectel's limit for the EG91xN; the EC2x manual gives 60 s for leaving the
@@ -122,9 +124,13 @@ builder methods that take the pin, e.g. `.pps(pin)`. A host with `VIO` other tha
 - A device with a new card must never downgrade to firmware that does not support that card's
   module. It would lose its modem, and with it the update path. The CHANGELOG entry that adds a
   module says so.
+- The same holds for a device whose module stored a rate that older firmware does not probe:
+  921600 on a soldered EG915N, or on an EC2x where 3000000 failed its proof.
 - The factory tester can share `Module` and the `ATI` mapping with the driver.
-- To verify on an EG915N (measurements in #69): 921600 baud and a stored rate, when `AT+QPOWD` is
-  accepted after boot, the `AT+QENG` reply format, the time from power-on to `RDY`.
+- Verified on an EG915N in #69: 921600 works and is kept with `AT&W`, `AT+QPOWD` is accepted
+  right after `RDY`, `RDY` comes about 7.6 s after the PWRKEY press. The first commands after a
+  rate change can be lost, so the driver retries `AT` there. Still open: the `AT+QENG` reply on a
+  registered network.
 - The factory tester must probe the same three rates, so it also finds a card that a host has
   already switched to 921600.
 

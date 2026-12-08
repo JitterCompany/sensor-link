@@ -9,7 +9,9 @@ path. Applications should block such downgrades.
 
 - **No downgrade:** the Quectel driver detects the module at runtime (ADR-0002). A host
   with an SL modem slot now runs the `SL-modem-B-MUXPE mPCIe · EG915N` card next to the
-  EC2x cards. A device with that card must not downgrade to an older sensor-link.
+  EC2x cards. A device with an SL modem slot must not downgrade to an older sensor-link:
+  besides the new card, an EC2x where 3 Mbaud failed now stores 921600, which older
+  firmware does not probe. Boards with a soldered EG915 (`DiscreteEg915`) are not affected.
   - `ModemVariant` is now `ModemPower`: the board's pins and sequence only. `MiniPcie` is
     now `SlModemSlot`, `Eg915` is now `DiscreteEg915`. The old names stay as deprecated
     aliases, so applications build unchanged.
@@ -19,6 +21,8 @@ path. Applications should block such downgrades.
     stored with `AT&W` only after it answered `AT` and `ATI`. A rate that fails is
     skipped until the MCU restarts. An unknown module on a slot stays at 115200 with a
     warning. `Quectel::module()` returns the detected module.
+  - `DiscreteEg915` behaves as `Eg915` did: it accepts any EG915 model and stays at
+    115200 with nothing stored. `ModemPower::max_baudrate` is the host cap behind this.
   - `SlModemSlot` keeps `VCC_3V3` off for at least 2 s, also right after MCU start.
   - Power-off retries `AT+QPOWD` once per second until accepted (an EC21 refuses it for
     about 9 s after `RDY`), waits 3 s after `POWERED DOWN` instead of 1 s, and cuts the

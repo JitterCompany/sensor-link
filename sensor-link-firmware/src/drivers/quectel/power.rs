@@ -4,13 +4,18 @@
 
 use embedded_hal::digital::{InputPin, OutputPin, StatefulOutputPin};
 
-use super::Module;
+use super::{module::MAX_BAUDRATE, Module, DEFAULT_BAUDRATE};
 use crate::monotonic_time::{delay_ms, now, MonotonicInstant};
 
 /// The board side of the driver: power control, and which modules the host can have.
 pub trait ModemPower {
     /// The modules this host accepts. The driver rejects any other.
     fn accepted(&self) -> &'static [Module];
+
+    /// The fastest baud rate the driver may switch this host to.
+    fn max_baudrate(&self) -> u32 {
+        MAX_BAUDRATE
+    }
 
     /// Best-effort check whether the modem is already powered.
     fn is_powered(&mut self) -> bool;
@@ -98,7 +103,10 @@ impl<EP: StatefulOutputPin, RP: OutputPin> ModemPower for SlModemSlot<EP, RP> {
 #[deprecated(note = "renamed to SlModemSlot")]
 pub type MiniPcie<EP, RP> = SlModemSlot<EP, RP>;
 
-/// An EG915N soldered on the board, with discrete PWRKEY/RESET/STATUS control.
+/// An EG915 soldered on the board, with discrete PWRKEY/RESET/STATUS control.
+///
+/// Behaves as the old `Eg915`: accepts any EG915 model and stays at 115200, with
+/// nothing stored in the module. Older firmware then still finds the module.
 ///
 /// `pwrkey` and `reset` are expected to assert (pull the modem pin low)
 /// when the MCU pin is driven high, e.g. via an NPN to ground.
@@ -126,7 +134,11 @@ impl<EP: StatefulOutputPin, PK: OutputPin, RP: OutputPin, SP: InputPin> ModemPow
     for DiscreteEg915<EP, PK, RP, SP>
 {
     fn accepted(&self) -> &'static [Module] {
-        &[Module::Eg915n]
+        &[Module::Eg915n, Module::Eg915]
+    }
+
+    fn max_baudrate(&self) -> u32 {
+        DEFAULT_BAUDRATE
     }
 
     fn is_powered(&mut self) -> bool {

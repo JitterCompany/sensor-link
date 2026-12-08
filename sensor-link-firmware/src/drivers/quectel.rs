@@ -420,7 +420,7 @@ where
     /// that fails is skipped until the MCU restarts. The module then still has
     /// its old rate stored, so the next power cycle finds it there.
     async fn switch_baudrate(&mut self, module: Module) -> Result<(), Error<atat::Error>> {
-        let target = module.best_baudrate(&self.failed_baudrates);
+        let target = module.best_baudrate(self.power.max_baudrate(), &self.failed_baudrates);
         let current = self.baudrate_determined.unwrap_or(DEFAULT_BAUDRATE);
         if current >= target {
             return Ok(());

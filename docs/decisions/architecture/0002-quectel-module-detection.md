@@ -54,7 +54,7 @@ Split `ModemVariant` in two:
 
 - **`ModemPower`** (board side): the pins and their sequence. `is_powered`, `power_on`,
   `power_off`. No module facts.
-- **`Module`** (an enum: `Ec21`, `Ec25`, `Eg915n`, `Other`) with **`ModuleParams`**, a const table
+- **`Module`** (an enum: `Ec21`, `Ec25`, `Eg915n`, `Eg915`, `Other`) with **`ModuleParams`**, a const table
   inside the library. Applications do not set module parameters.
 
 Two `ModemPower` types:
@@ -66,9 +66,9 @@ Two `ModemPower` types:
   soldered on.
 
 Each power type sets which modules it accepts. `SlModemSlot` accepts every module the library
-supports. `DiscreteEg915` accepts its own module only. The accepted set is a field, so a later
-`.modules(&[..])` to narrow it (for example for type approval) only adds a method. It is not
-implemented until a product needs it.
+supports. `DiscreteEg915` accepts the EG915 family only. The accepted set comes from the power
+type (`ModemPower::accepted`), so a later `.modules(&[..])` to narrow it (for example for type
+approval) only adds a field and a method. It is not implemented until a product needs it.
 
 On every power-on the driver:
 
@@ -92,7 +92,10 @@ attempts. This is option B of #69: the fast rate is stored, so the next boot sta
   stored, because `AT&W` only follows the proof, so the next power cycle finds it there.
 - If a module does not keep a stored rate (a doubt for the EG915N in #69), the probe finds it at
   115200 and it switches again: one `AT+IPR` per boot.
-- A host that cannot run a rate could get a cap on its power type. None needs one so far.
+- A power type can cap the rate (`ModemPower::max_baudrate`). `DiscreteEg915` caps at 115200
+  and stores nothing, so boards with a soldered EG915 keep the old behaviour and can still
+  downgrade. It also accepts every EG915 model (`Module::Eg915` for the ones that are not an
+  EG915N), as the old `Eg915` did.
 
 The boot timeout (20 s) and the wait after `POWERED DOWN` (3 s) are the same for every module:
 the longest of the known modules. So they need no module, and `ModuleParams` holds only the
@@ -124,8 +127,8 @@ builder methods that take the pin, e.g. `.pps(pin)`. A host with `VIO` other tha
 - A device with a new card must never downgrade to firmware that does not support that card's
   module. It would lose its modem, and with it the update path. The CHANGELOG entry that adds a
   module says so.
-- The same holds for a device whose module stored a rate that older firmware does not probe:
-  921600 on a soldered EG915N, or on an EC2x where 3000000 failed its proof.
+- The same holds for a slot device whose module stored a rate that older firmware does not
+  probe: 921600 on an EC2x where 3000000 failed its proof.
 - The factory tester can share `Module` and the `ATI` mapping with the driver.
 - Verified on an EG915N in #69: 921600 works and is kept with `AT&W`, `AT+QPOWD` is accepted
   right after `RDY`, `RDY` comes about 7.6 s after the PWRKEY press. The first commands after a

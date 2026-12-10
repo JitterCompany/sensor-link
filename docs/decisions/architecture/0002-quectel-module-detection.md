@@ -1,9 +1,9 @@
 # ADR-0002: Quectel driver: detect the module, describe the host
 
 ## Status
-**Current Status**: Proposed
+**Current Status**: Accepted
 
-**Date**: 2026-11-27
+**Date**: 2026-11-27, updated 2026-12-10 with the measurements from #69
 
 ## Context
 The SL modem interface spec (sensor-link-hardware, `docs/interfaces/sl-modem.md`) defines a
@@ -28,9 +28,11 @@ The modules differ in:
 | | EC21, EC25 | EG915N |
 |---|---|---|
 | Baud rate at boot | 115200 | 115200 |
-| Fastest baud rate | 3000000 | 921600 (EG91xN AT manual). Some documents name 1 Mbaud, which failed on a test host. |
+| Fastest baud rate | 3000000 | 921600 (EG91xN AT manual), kept after `AT&W` (#69). Some documents name 1 Mbaud, which failed on a test host. |
 | Wait after `POWERED DOWN` | none required by the AT commands manual (v1.3 and v2.2): cut after STATUS low or the URC. The driver waits 1 s. Measured: about 2.5 s of activity after the URC. | 3 s after STATUS low and the URC (AT commands manual v1.5) |
-| Power-on to `RDY` | 10.7 s (EC21-E, measured) | not measured |
+| Power-on to `RDY` | 10.7 s (EC21-E, measured) | 7.6 s after the PWRKEY press (#69) |
+| `AT+QPOWD` after `RDY` | refused with `ERROR` for about 9 s | accepted at once (#69) |
+| `POWERED DOWN` to STATUS low | about 2.5 s of current after the URC | 2.5 s (#69) |
 
 Quectel's AT commands manual for the EG91xN series (v1.5, `AT+QPOWD`) says: after `AT+QPOWD`,
 send no other AT command. The module outputs `POWERED DOWN` and sets STATUS low. Wait 3 s after
@@ -38,7 +40,8 @@ both before cutting the supply. Cut it anyway if `POWERED DOWN` has not arrived 
 
 On an EC21-E card, current stayed raised for about 2.5 s after the URC, in four runs. The card
 then restarted by itself, about 9 s after the URC, because it holds PWRKEY low. `AT+QPOWD=1` was
-refused with `ERROR` until about 9 s after `RDY`, so the driver retries it. The hardware design
+refused with `ERROR` until about 9 s after `RDY`, so the driver retries it. An accepted `AT+QPOWD`
+was answered after 358 to 480 ms, more than the 300 ms "Maximum Response Time" in the manuals. The hardware design
 guides warn about the restart: PWRKEY must be high after `AT+QPOWD`, or the module turns on again.
 
 ### Terms
@@ -90,8 +93,8 @@ attempts. This is option B of #69: the fast rate is stored, so the next boot sta
 
 - A rate that fails its proof is skipped until the MCU restarts. The module still has its old rate
   stored, because `AT&W` only follows the proof, so the next power cycle finds it there.
-- If a module does not keep a stored rate (a doubt for the EG915N in #69), the probe finds it at
-  115200 and it switches again: one `AT+IPR` per boot.
+- If a module does not keep a stored rate, the probe finds it at 115200 and it switches again: one
+  `AT+IPR` per boot. The EG915N does keep it (#69).
 - A power type can cap the rate (`ModemPower::max_baudrate`). `DiscreteEg915` caps at 115200
   and stores nothing, so boards with a soldered EG915 keep the old behaviour and can still
   downgrade. It also accepts every EG915 model (`Module::Eg915` for the ones that are not an

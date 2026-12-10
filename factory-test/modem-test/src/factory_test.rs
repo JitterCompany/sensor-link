@@ -149,6 +149,7 @@ mod app {
                     uart,
                     enable: hw.modem_enable,
                     reset: hw.modem_reset,
+                    rail_on_ma: None,
                 },
                 uart_isr,
                 uart_rx_dma_isr,
@@ -217,7 +218,7 @@ mod app {
     /// when the charger gives no current reading at all.
     async fn modem_steps(modem: &mut modem::ModemIo, charger: &mut Charger, baseline_ma: i32) {
         let powered_on = modem.power_on().await;
-        if !factory::run(Step::ModemRail, modem::rail(charger, baseline_ma)).await {
+        if !factory::run(Step::ModemRail, modem::rail(modem, charger, baseline_ma)).await {
             modem.power_off();
             return;
         }

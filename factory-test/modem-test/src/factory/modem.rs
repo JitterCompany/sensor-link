@@ -75,11 +75,11 @@ const RESET_RELEASE_MS: u32 = 2;
 /// Below this much current over the idle baseline the rail counts as off: the
 /// check that the load switch switches off (step 8).
 const MODULE_PRESENT_MA: i32 = 10;
-/// Below this much over the baseline at the end of the boot timeout, a silent
-/// module never started: nothing fitted, no rail, or a dead module (code 5).
-/// Above it, it started but does not answer (code 2). Measured after the boot
-/// timeout, not at power-on: an EG915N card starts itself later and draws about
-/// 1 mA at power-on, about 10 mA once booting. An empty slot: 0 mA.
+/// A silent module whose current rose less than this from power-on (step 5) to
+/// the end of the boot timeout never started: nothing fitted, no rail, or a dead
+/// module (code 5). More, and it started but does not answer (code 2). An EG915N
+/// card starts itself later: about 1 mA at power-on, about 10 mA once booting.
+/// An empty slot: 0 mA. A booted EC21: about 70 mA.
 const MODULE_STARTED_MA: i32 = 5;
 /// Above this much over the baseline, a module draws far more than it should:
 /// the known defect class, modules that get hot. A good module draws 18 mA, a
@@ -96,6 +96,9 @@ pub struct ModemIo {
     pub enable: Pin,
     /// `cellular_reset_n`: PERST# on the mPCIe slot, high to release
     pub reset: Pin,
+    /// IBUS right after the rail came up (step 5), the reference for a silent
+    /// module's current. Taken in the same board state, unlike the idle baseline.
+    pub rail_on_ma: Option<i32>,
 }
 
 impl ModemIo {
@@ -311,7 +314,7 @@ impl core::fmt::Display for Printable<'_> {
 /// later check. Too little says nothing yet, since a card that makes its own
 /// PWRKEY press has not started at this point. Expects the rail to have just
 /// been switched on.
-pub async fn rail(charger: &mut Charger, baseline_ma: i32) -> bool {
+pub async fn rail(io: &mut ModemIo, charger: &mut Charger, baseline_ma: i32) -> bool {
     delay_ms(RAIL_SETTLE_MS).await;
 
     // VSYS comes from the same reading, so it costs nothing to record. It is
@@ -327,6 +330,7 @@ pub async fn rail(charger: &mut Charger, baseline_ma: i32) -> bool {
         }
     }
     ibus.record("ibus_modem_on_ma", "mA");
+    io.rail_on_ma = ibus.mean();
     vsys.record("system_mv_modem_on", "mV");
 
     let Some(delta) = ibus.mean().map(|mean| mean - baseline_ma) else {
@@ -367,7 +371,7 @@ pub async fn at(
         report::note(format_args!(
             "no answer to AT within {BOOT_TIMEOUT_MS} ms of power-on, at any baud"
         ));
-        silent_current(charger, baseline_ma).await;
+        silent_current(io, charger, baseline_ma).await;
         return report::check("at_response", false);
     };
     report::meas_info("baud", baud.into(), "bps");
@@ -416,10 +420,11 @@ pub async fn at(
     ok
 }
 
-/// Picks the fault code for a module that stayed silent, from its current at
-/// the end of the boot timeout. Code 5 if it never started, else the step's
-/// default, code 2. An over-current armed at power-on still wins.
-async fn silent_current(charger: &mut Charger, baseline_ma: i32) {
+/// Picks the fault code for a module that stayed silent, from how much its
+/// current rose between power-on and the end of the boot timeout. Code 5 if it
+/// never started, else the step's default, code 2. An over-current armed at
+/// power-on still wins.
+async fn silent_current(io: &ModemIo, charger: &mut Charger, baseline_ma: i32) {
     let mut ibus = Burst::default();
     for _ in 0..BURST {
         if let Ok(m) = charger.measure_power().await {
@@ -427,19 +432,21 @@ async fn silent_current(charger: &mut Charger, baseline_ma: i32) {
         }
     }
     ibus.record("ibus_modem_silent_ma", "mA");
-    let Some(delta) = ibus.mean().map(|mean| mean - baseline_ma) else {
+    let Some(mean) = ibus.mean() else {
         report::note(format_args!("no current readings for the silent module"));
         return;
     };
-    report::meas_info("modem_silent_delta_ma", delta.into(), "mA");
-    if delta < MODULE_STARTED_MA {
+    report::meas_info("modem_silent_delta_ma", (mean - baseline_ma).into(), "mA");
+    let rise = mean - io.rail_on_ma.unwrap_or(baseline_ma);
+    report::meas_info("modem_silent_rise_ma", rise.into(), "mA");
+    if rise < MODULE_STARTED_MA {
         report::note(format_args!(
-            "{delta} mA over baseline: nothing fitted, no rail, or the module never started"
+            "{rise} mA more than at power-on: nothing fitted, no rail, or the module never started"
         ));
         result::arm_fault(ModemFault::NoCurrent);
     } else {
         report::note(format_args!(
-            "{delta} mA over baseline: the module started but does not answer"
+            "{rise} mA more than at power-on: the module started but does not answer"
         ));
     }
 }

@@ -119,10 +119,10 @@ extra in the operator's instructions.
 
 | code | meaning | recognised by |
 |---|---|---|
-| 2 | module present, not talking | current rose, no AT response |
+| 2 | module present, not talking | no AT response, but the current rose by at least `MODULE_STARTED_MA` between step 5 and the end of the boot timeout |
 | 3 | SIM not detected or ICCID unreadable | `CPIN?` never READY, or `QCCID` fails |
 | 4 | module drawing excessive current | step 5 delta above `MODULE_OVERCURRENT_MA`, *and* a later step failed |
-| 5 | no response and no current | IBUS stayed below `MODULE_PRESENT_MA` *and* no AT response: nothing fitted, or the 3V3_PCIE rail failed |
+| 5 | no response and no current | no AT response, and the current rose less than `MODULE_STARTED_MA` by the end of the boot timeout: nothing fitted, the 3V3_PCIE rail failed, or the module never started |
 | 6 | model not accepted | `CGMM` not in `SUPPORTED_MODELS` (`src/factory/modem.rs`) |
 
 **There is no code 1, in either zone, and there never will be.** A single flash
@@ -147,12 +147,19 @@ to be right must not be able to fail a working part on its own. Once a batch has
 through and the log holds real distributions, re-arming it as a hard gate is a one-line
 change: `arm_fault` back to `fail`.
 
-*No* current does not fail a module on its own either, since 2026-11-27. It arms code 5,
-and the AT handshake still runs. The `SL-modem-B-MUXPE mPCIe · EG915N` card makes its own
-PWRKEY press 180 to 420 ms after power-on, and its current in the first second has not
-been measured yet. On the EC21 the 10 mA gate never rejected a good module in 50 runs.
-The cost: an empty slot shows code 5 only after the boot timeout (`BOOT_TIMEOUT_MS`,
-18 s), not after 2 s.
+*No* current is judged after the boot timeout, not at power-on (since 2026-12-10). The
+`SL-modem-B-MUXPE mPCIe · EG915N` card makes its own PWRKEY press 180 to 420 ms after
+power-on, so at the step 5 sample it draws almost nothing: about 1 mA, measured on a board
+with the same module (#69). Step 5 now only records the current and arms code 4. When a
+module stays silent until `BOOT_TIMEOUT_MS` (18 s), step 6 measures again and compares
+with the step 5 reading (`modem_silent_rise_ma`). A rise under `MODULE_STARTED_MA` (5 mA)
+is code 5, the module never started; more is code 2, it started and does not talk.
+Measured: empty slot 1 mA, a booted but silent EC21 83 mA. A booting EG915N should rise
+about 10 mA. The rise is used, not the step 3 baseline, because that baseline reads about
+6 mA high: an empty slot comes out at -6 mA against it. The 5 mA is set from the EG915N
+test board, not from the card itself: confirm it from the logs of the first cards
+(`modem_running_delta_ma` on every pass, `modem_silent_rise_ma` on a silent one). The
+cost: an empty slot shows code 5 after the boot timeout, not after 2 s.
 
 Pass is defined by communication, never by current alone: the modem answers, the model is
 accepted, the SIM reads READY and the ICCID comes back. Current is what *picks the code*
@@ -258,8 +265,24 @@ is now set from measured hardware**. Failure paths walked on real modules:
 
 These runs predate 2026-11-27. Since then step 5 no longer stops the run and step 8 waits
 for a real power-down, so every run that reaches step 8 takes about 10 s longer. Measured
-since: a fresh EC21 without SIM, 25.1 s, code 3. Expected, not yet re-measured: slot empty
-or a hot module, about 20 s, still code 5 or 4.
+since, EC21-E card (EC21EFAR08A01M4G):
+
+| case | run time | outcome |
+|---|---|---|
+| SIM fitted, module at 115200 (as from the factory) | 25.0 s | PASS, `QPOWD` accepted at attempt 7 |
+| SIM fitted, module stored at 3 Mbaud | 25.0 s | PASS |
+| module boots but never answers (test build probing 9600 only) | 23.8 s | code 2, rise 83 mA |
+| no SIM | 24.8 s | code 3 |
+| slot empty | 23.8 s | code 5, rise 1 mA |
+| module that gets hot (known code 4) | 23.8 s | code 4, 133 mA at step 5 |
+
+**A fault the test does not catch.** An EC21 marked "5 hot", earlier a code 2, now answers
+and passes (also on the released v0.1 test). With the radio on (SIM fitted, no antenna) it
+draws about 175 mA over the baseline, about 2 W, against 100 to 115 mA for a good EC21,
+from about 1 s after `RDY`. The test turns the radio off right after the first answer, so
+it never sees this. A 2 s reading before `AT+CFUN=4` would catch it, but a limit from one
+good and one bad EC21 could reject good EG915N cards, so it waits until EG915N cards have
+been measured with the radio on.
 
 The good-module pass was re-confirmed after the over-current band was tightened: 19 mA
 against the 80 mA gate, all eight steps, 3 Mbaud link.
@@ -448,9 +471,29 @@ because it holds PWRKEY low; the rail is cut well before that.
 `modem_rail_off` still gates on the current returning to the idle baseline, the proof that
 the load switch switches.
 
-The present threshold (10 mA over baseline) is still provisional; the over-current one
+`MODULE_STARTED_MA` (5 mA) is still provisional, see code 5 above; the over-current one
 is set from measured modules -- see *The over-current band, measured* above. Every current
 is recorded on every run, so both can be tightened from real parts rather than a datasheet.
+
+### The EG915N card
+
+Measured on a board with the same module (EG915N-EA, EG915NEAAGR03A08M08) before the cards
+existed, #69. At the 12 V input of that board, so the currents compare only roughly with
+IBUS here.
+
+| | EG915N | EC21-E card on this tester |
+|---|---|---|
+| PWRKEY press to `RDY` | 7.6 s (the card adds its own 180 to 420 ms press) | about 11 s from power-on |
+| current at power-on, before the press | about 1 mA | 16 to 18 mA |
+| current while booting / idle | about 10 / 12 mA | 53 to 65 mA (step 8, RF off) |
+| peak (17 S/s, so short bursts averaged away) | 37 mA | |
+| `AT+QPOWD` after `RDY` | accepted at once | refused for about 9 s |
+| `POWERED DOWN` to STATUS low | 2.5 s | about 2.5 s of current after the URC |
+| stored baud rate | 921600, kept after `AT&W` | 3 Mbaud |
+
+So a good card stays far below `MODULE_OVERCURRENT_MA` (80 mA), passes on its AT replies,
+and its power-down fits the 3 s wait. A card that has run in a host answers at 921600,
+which the test probes.
 
 ### Hardware notes
 

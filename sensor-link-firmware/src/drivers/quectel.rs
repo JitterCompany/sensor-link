@@ -1621,6 +1621,7 @@ where
         let elapsed_ms = || (now().micros_since(&started) / 1000) as u32;
 
         let mut silent = 0;
+        let mut off = false;
         let accepted = loop {
             match self.client.send(&general::PowerDown::new()).await {
                 Ok(_) => break true,
@@ -1635,24 +1636,34 @@ where
             {
                 break false;
             }
-            delay_ms(POWERDOWN_RETRY_MS).await;
+            // The OK can get lost while the module already powers down. Its URC
+            // then still says so.
+            let urc = self
+                .inner_await_urc(UrcVariant::ModemOff)
+                .with_timeout_ms(POWERDOWN_RETRY_MS)
+                .await;
+            if urc.is_some() {
+                log::debug!(target: "quectel","POWERED DOWN without an OK to AT+QPOWD");
+                off = true;
+                break true;
+            }
         };
 
         if accepted {
             log::debug!(target: "quectel","Send PowerDown OK");
-            let remaining_ms = POWERDOWN_LIMIT_MS.saturating_sub(elapsed_ms());
-            match self
-                .inner_await_urc(UrcVariant::ModemOff)
-                .with_timeout_ms(remaining_ms)
-                .await
-            {
-                Some(Urc::ModemOff) => {
-                    log::debug!(target: "quectel","Modem is off!");
-                    delay_ms(POWERED_DOWN_SETTLE_MS).await;
-                }
-                _unexpected => {
-                    log::warn!(target: "quectel","Failed to detect modem off:  {:?}", _unexpected)
-                }
+            if !off {
+                let remaining_ms = POWERDOWN_LIMIT_MS.saturating_sub(elapsed_ms());
+                off = self
+                    .inner_await_urc(UrcVariant::ModemOff)
+                    .with_timeout_ms(remaining_ms)
+                    .await
+                    .is_some();
+            }
+            if off {
+                log::debug!(target: "quectel","Modem is off!");
+                delay_ms(POWERED_DOWN_SETTLE_MS).await;
+            } else {
+                log::warn!(target: "quectel","Failed to detect modem off");
             }
         } else {
             log::error!(target: "quectel","Send PowerDown Failed");

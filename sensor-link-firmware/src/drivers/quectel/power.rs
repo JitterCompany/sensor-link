@@ -35,6 +35,41 @@ pub use ModemPower as ModemVariant;
 /// The SL modem slot spec's minimum time with `VCC_3V3` off. A card can keep its
 /// module running from its own bulk capacitors for about 1 s.
 const SLOT_MIN_OFF_MS: u64 = 2_000;
+/// Minimum time with a soldered EG915's supply off. Powered on again at once, it
+/// did not answer on a test board; after 2 s it did.
+const DISCRETE_MIN_OFF_MS: u64 = 2_000;
+
+/// Keeps a module supply off for a minimum time between power cycles.
+struct MinOffTime {
+    min_ms: u64,
+    /// When the supply last went off. `None`: not since boot.
+    off_since: Option<MonotonicInstant>,
+}
+
+impl MinOffTime {
+    const fn new(min_ms: u64) -> Self {
+        Self {
+            min_ms,
+            off_since: None,
+        }
+    }
+
+    fn switched_off(&mut self) {
+        self.off_since = Some(now());
+    }
+
+    /// Wait out the minimum off time. Before the first power-on the supply has
+    /// been off since the MCU started, so the time since boot counts.
+    async fn wait(&self) {
+        let off_ms = match &self.off_since {
+            Some(since) => now().micros_since(since) / 1000,
+            None => now().micros_since_init() / 1000,
+        };
+        if off_ms < self.min_ms {
+            delay_ms((self.min_ms - off_ms) as u32).await;
+        }
+    }
+}
 
 /// A host with an SL modem slot (mPCIe) at `VIO` 3.3 V: runs profile A and B cards,
 /// so any module, see [`Module::ANY`].
@@ -48,8 +83,7 @@ const SLOT_MIN_OFF_MS: u64 = 2_000;
 pub struct SlModemSlot<EP: StatefulOutputPin, RP: OutputPin> {
     enable: EP,
     perst: RP,
-    /// When `VCC_3V3` last went off. `None`: not since boot.
-    off_since: Option<MonotonicInstant>,
+    off_time: MinOffTime,
 }
 
 impl<EP: StatefulOutputPin, RP: OutputPin> SlModemSlot<EP, RP> {
@@ -57,19 +91,7 @@ impl<EP: StatefulOutputPin, RP: OutputPin> SlModemSlot<EP, RP> {
         Self {
             enable,
             perst,
-            off_since: None,
-        }
-    }
-
-    /// Wait out the minimum off time. Before the first power-on the slot has been
-    /// off since the MCU started, so the time since boot counts.
-    async fn wait_min_off(&self) {
-        let off_ms = match &self.off_since {
-            Some(since) => now().micros_since(since) / 1000,
-            None => now().micros_since_init() / 1000,
-        };
-        if off_ms < SLOT_MIN_OFF_MS {
-            delay_ms((SLOT_MIN_OFF_MS - off_ms) as u32).await;
+            off_time: MinOffTime::new(SLOT_MIN_OFF_MS),
         }
     }
 }
@@ -84,7 +106,7 @@ impl<EP: StatefulOutputPin, RP: OutputPin> ModemPower for SlModemSlot<EP, RP> {
     }
 
     async fn power_on(&mut self) {
-        self.wait_min_off().await;
+        self.off_time.wait().await;
         self.enable.set_high().ok();
         self.perst.set_high().ok();
 
@@ -95,7 +117,7 @@ impl<EP: StatefulOutputPin, RP: OutputPin> ModemPower for SlModemSlot<EP, RP> {
     fn power_off(&mut self) {
         self.enable.set_low().ok();
         self.perst.set_low().ok();
-        self.off_since = Some(now());
+        self.off_time.switched_off();
     }
 }
 
@@ -115,6 +137,7 @@ pub struct DiscreteEg915<EP: StatefulOutputPin, PK: OutputPin, RP: OutputPin, SP
     pwrkey: PK,
     reset: RP,
     status: SP,
+    off_time: MinOffTime,
 }
 
 impl<EP: StatefulOutputPin, PK: OutputPin, RP: OutputPin, SP: InputPin>
@@ -126,6 +149,7 @@ impl<EP: StatefulOutputPin, PK: OutputPin, RP: OutputPin, SP: InputPin>
             pwrkey,
             reset,
             status,
+            off_time: MinOffTime::new(DISCRETE_MIN_OFF_MS),
         }
     }
 }
@@ -146,6 +170,8 @@ impl<EP: StatefulOutputPin, PK: OutputPin, RP: OutputPin, SP: InputPin> ModemPow
     }
 
     async fn power_on(&mut self) {
+        self.off_time.wait().await;
+
         // Both released before the supply comes up
         self.reset.set_low().ok();
         self.pwrkey.set_low().ok();
@@ -169,6 +195,7 @@ impl<EP: StatefulOutputPin, PK: OutputPin, RP: OutputPin, SP: InputPin> ModemPow
         self.pwrkey.set_low().ok();
         self.enable.set_low().ok();
         self.reset.set_low().ok();
+        self.off_time.switched_off();
     }
 }
 

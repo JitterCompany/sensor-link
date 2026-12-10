@@ -23,7 +23,8 @@ path. Applications should block such downgrades.
     warning. `Quectel::module()` returns the detected module.
   - `DiscreteEg915` behaves as `Eg915` did: it accepts any EG915 model and stays at
     115200 with nothing stored. `ModemPower::max_baudrate` is the host cap behind this.
-  - `SlModemSlot` keeps `VCC_3V3` off for at least 2 s, also right after MCU start.
+  - `SlModemSlot` and `DiscreteEg915` keep the module supply off for at least 2 s, also
+    right after MCU start. An EG915 powered on again at once did not answer.
   - Power-off retries `AT+QPOWD` once per second until accepted (an EC21 refuses it for
     about 9 s after `RDY`), waits 3 s after `POWERED DOWN` instead of 1 s, and cuts the
     supply after 65 s at most, or after 5 attempts without any reply.

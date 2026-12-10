@@ -221,7 +221,12 @@ mod app {
             modem.power_off();
             return;
         }
-        if factory::run(Step::ModemAt, modem::at(modem, &powered_on)).await {
+        if factory::run(
+            Step::ModemAt,
+            modem::at(modem, charger, baseline_ma, &powered_on),
+        )
+        .await
+        {
             factory::run(Step::ModemSim, modem::sim(modem)).await;
         }
         factory::run(

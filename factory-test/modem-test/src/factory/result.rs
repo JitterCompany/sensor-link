@@ -171,13 +171,15 @@ pub enum BoardFault {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ModemFault {
-    /// Current rose normally, but the module never answered AT
+    /// The module started (it draws current after the boot timeout), but never
+    /// answered AT
     NoResponse = 2,
     /// SIM not detected, or its ICCID could not be read
     Sim = 3,
     /// Module draws far more than it should -- the known defect class
     Overcurrent = 4,
-    /// No response and no current: nothing fitted, or the 3V3_PCIE rail failed
+    /// No response and no current after the boot timeout: nothing fitted, the
+    /// 3V3_PCIE rail failed, or the module never started
     NoCurrent = 5,
     /// AT+CGMM reported a model this firmware does not support
     Model = 6,

@@ -3,19 +3,17 @@
 firmware images, change settings, assign firmware updates, queue commands and
 plot measurements.
 
-SQL runs as `psql` inside the TimescaleDB container, so it needs no open
-database port. Results come back as JSON so no output parsing is needed.
+SQL runs through `psql`, which takes the connection from the standard PG*
+environment variables. Results come back as JSON so no output parsing is
+needed.
 
-Stdlib only, no venv:
-
-    ./db-admin.py                          # local dev database (../../dev/)
-    SSH_TARGET=demo@host ./db-admin.py     # a deployed stack, via SSH
+Stdlib only, no venv. It runs as the db-admin service of the dev and deploy
+compose stacks (see README.md).
 """
 
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 from datetime import datetime
@@ -23,32 +21,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
-# Localhost only: the tool has no authentication of its own and acts as the
-# database owner.
-BIND_ADDR = "127.0.0.1"
+# Localhost only: the tool has no authentication of its own. In the compose
+# containers it binds 0.0.0.0 and compose publishes it on the host's loopback.
+BIND_ADDR = os.environ.get("BIND_ADDR", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8088"))
 # Binding to localhost does not stop other pages in the same browser: a
-# different Host means a DNS-rebinding page, a different Origin a cross-site
-# request.
-OWN_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
-OWN_ORIGINS = {f"http://{host}" for host in OWN_HOSTS}
+# non-loopback Host means a DNS-rebinding page, a different Origin a
+# cross-site request. Any port, as an SSH tunnel may forward from any.
+LOOPBACK_HOST_RE = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$")
 
-DB_NAME = os.environ.get("DB_NAME", "demo")
-DB_USER = os.environ.get("DB_USER", "demo")
-DEV_COMPOSE = Path(__file__).resolve().parents[2] / "dev" / "docker-compose.yml"
-# A deployed stack: the compose project lives in the SSH user's home dir, which
-# is ssh's working directory (see ../../deploy/README.md).
-SSH_TARGET = os.environ.get("SSH_TARGET")
-
-PSQL = f"exec -T timescaledb psql -qX -U {DB_USER} -d {DB_NAME}"
-if SSH_TARGET:
-    DEFAULT_SQL_CMD = f"ssh {shlex.quote(SSH_TARGET)} 'docker compose {PSQL}'"
-else:
-    DEFAULT_SQL_CMD = f"docker compose -f {shlex.quote(str(DEV_COMPOSE))} {PSQL}"
-
-# Base psql invocation; SQL is fed on stdin. Override to point somewhere else
-# without touching the code.
-SQL_CMD = os.environ.get("DB_ADMIN_SQL_CMD", DEFAULT_SQL_CMD)
+# SQL is fed on stdin. Unaligned tuples only, so the single json_agg value is
+# all psql prints.
+PSQL = ("psql", "-qXtA", "-v", "ON_ERROR_STOP=1")
 
 INDEX_HTML = Path(__file__).with_name("index.html")
 
@@ -77,8 +61,7 @@ def sql_literal(value):
 def run_sql(sql):
     """Run `sql` and return its raw stdout, or raise SqlError."""
     proc = subprocess.run(
-        SQL_CMD,
-        shell=True,
+        PSQL,
         input=sql,
         capture_output=True,
         text=True,
@@ -93,24 +76,19 @@ def query_json(select_sql, cte=None):
     """Run a SELECT and return its rows as a list of dicts.
 
     `json_agg` does the row-to-JSON conversion server-side, so psql only has to
-    print one value. The `\\pset` lines strip the header, footer and alignment
-    that would otherwise wrap it — done here rather than with `-qtA` flags so
-    that overriding DB_ADMIN_SQL_CMD cannot drop them.
+    print one value.
 
     `cte` is prepended as a `WITH` clause. Postgres only accepts a
     data-modifying CTE at the top level of a statement, so an UPDATE has to be
     hoisted out here instead of being nested inside `select_sql`.
     """
     sql = (
-        "\\pset pager off\n"
-        "\\pset format unaligned\n"
-        "\\pset tuples_only on\n"
-        + (f"WITH {cte}\n" if cte else "")
+        (f"WITH {cte}\n" if cte else "")
         + "SELECT coalesce(json_agg(t), '[]'::json) FROM (\n"
         f"{select_sql}\n"
         ") t;\n"
     )
-    out = run_sql("\\set ON_ERROR_STOP on\n" + sql).strip()
+    out = run_sql(sql).strip()
     try:
         return json.loads(out)
     except json.JSONDecodeError as err:
@@ -155,7 +133,7 @@ MEASUREMENT_CHANNELS = (
 
 # The bucketing below keeps a window under this, so the cap only ever trips on
 # unexpected data. It keeps a runaway device from pulling an unbounded result
-# set through the SSH pipe into the browser.
+# set into the browser.
 MEASUREMENT_ROW_LIMIT = 20000
 
 # Longest range the page may ask for: a week, with slack for the 25 h day of a
@@ -163,7 +141,7 @@ MEASUREMENT_ROW_LIMIT = 20000
 MEASUREMENT_MAX_SPAN_S = 8 * 24 * 3600
 
 # A range is averaged into time buckets sized to leave about this many rows,
-# so a day at 1 SPS does not push 86 400 rows through the pipe. An hour keeps
+# so a day at 1 SPS does not push 86 400 rows to the browser. An hour keeps
 # its 1 s buckets, which pass the samples through as they are.
 MEASUREMENT_TARGET_POINTS = 4000
 
@@ -469,11 +447,12 @@ class Handler(BaseHTTPRequestHandler):
         A POST must be JSON: that is not a "simple" request, so a browser asks
         a preflight first, which this server never answers.
         """
-        if self.headers.get("Host") not in OWN_HOSTS:
+        host = self.headers.get("Host") or ""
+        if not LOOPBACK_HOST_RE.match(host):
             reason = "unexpected Host"
         elif post and self.headers.get_content_type() != "application/json":
             reason = "Content-Type must be application/json"
-        elif post and self.headers.get("Origin") not in (None, *OWN_ORIGINS):
+        elif post and self.headers.get("Origin") not in (None, f"http://{host}"):
             reason = "foreign Origin"
         else:
             return False
@@ -546,14 +525,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    # flush: stdout is block-buffered when redirected, and serve_forever() never
-    # returns, so unflushed startup lines would never show up in a log file.
-    print(f"SQL via: {SQL_CMD}", flush=True)
     try:
         info = query_json("SELECT current_database() AS db, current_user AS usr")
     except SqlError as err:
         sys.exit(f"cannot reach the database: {err}")
-    print(f"connected to {info[0]['db']} as {info[0]['usr']}", flush=True)
+    host = os.environ.get("PGHOST", "the default host")
+    # flush: stdout is block-buffered when redirected, and serve_forever() never
+    # returns, so unflushed startup lines would never show up in a log file.
+    print(f"connected to {info[0]['db']} on {host} as {info[0]['usr']}", flush=True)
     print(f"listening on http://{BIND_ADDR}:{PORT}", flush=True)
     ThreadingHTTPServer((BIND_ADDR, PORT), Handler).serve_forever()
 

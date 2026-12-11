@@ -9,6 +9,7 @@ A docker compose stack for one host:
 | `demo-server` | the server binary, run in a plain Ubuntu image | `https://<host>/api/v1/`, via Traefik or a host proxy |
 | `firmware-files` | nginx serving the signed firmware images | `https://<host>/fw/`, via Traefik or a host proxy |
 | `traefik` | optional: TLS termination with Let's Encrypt | `80`, `443` |
+| `db-admin` | optional: the [db-admin](../tools/db-admin/README.md#running-on-the-server) page | `127.0.0.1:8090`, over an SSH tunnel |
 
 The host name lives in three places:
 
@@ -20,10 +21,8 @@ The firmware gets it at build time, as `DEMO_MQTT_HOST`.
 
 ## Layout on the host
 
-Copy this directory to the host, as the home directory of a dedicated user in
-the `docker` group (db-admin reaches the database over SSH as that user, see
-[../tools/db-admin/README.md](../tools/db-admin/README.md)). Then add the
-git-ignored parts:
+Copy this directory to the host, e.g. into the home directory of a dedicated
+user. Then add the git-ignored parts:
 
 ```
 .env                           from .env.example
@@ -34,6 +33,10 @@ mosquitto/certs/               ca.pem, broker.cert, broker.key
 firmwares/                     signed .bin.sig.b64 images
 traefik/acme.json              empty file, chmod 600 (Traefik only)
 ```
+
+For the optional db-admin page, also copy `db-admin.py` and `index.html`
+from `../tools/db-admin` into `db-admin/` on the host, see
+[its README](../tools/db-admin/README.md#running-on-the-server).
 
 Then `docker compose up -d`.
 

@@ -66,7 +66,8 @@ Two `ModemPower` types:
   It implements the spec core: it releases `~PERST` together with `VCC_3V3`, never pulses it, and
   keeps `VCC_3V3` off for at least 2 s.
 - **`DiscreteEg915<EN, PWRKEY, RESET, STATUS>`**: the current `Eg915`, for a board with the module
-  soldered on.
+  soldered on. It also keeps the supply off for at least 2 s: an EG915N powered on again at once
+  did not answer (#69).
 
 Each power type sets which modules it accepts. `SlModemSlot` accepts every module the library
 supports. `DiscreteEg915` accepts the EG915 family only. The accepted set comes from the power

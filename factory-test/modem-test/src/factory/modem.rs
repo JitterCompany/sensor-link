@@ -258,11 +258,18 @@ fn trimmed(buf: &[u8]) -> &[u8] {
 /// same stripping is why the `None` case exists: it would otherwise reduce
 /// `+CME ERROR: 13` to `13`, and a bare `13` in the `iccid` field is
 /// indistinguishable from a card number.
+///
+/// Only the last line before `OK` counts. The EG915N can answer `AT` before it
+/// sends `RDY`, so a URC can come in front of the value.
 fn value(buf: &[u8]) -> Option<&[u8]> {
     if !contains(buf, b"OK\r\n") {
         return None;
     }
     let body = trimmed(buf);
+    let body = body
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(body, |i| &body[i + 1..]);
     Some(match body.iter().position(|&b| b == b':') {
         Some(colon) if body.first() == Some(&b'+') => {
             let value = &body[colon + 1..];
@@ -524,8 +531,9 @@ pub async fn sim(io: &mut ModemIo) -> bool {
 /// settle time. Sends nothing else meanwhile, as Quectel asks. Gives up at
 /// [`POWERDOWN_LIMIT_MS`]; the caller cuts the rail either way.
 ///
-/// The bare form, because it means a normal power-down on every firmware, and an
-/// EC21EFAR06A03M4G answers ERROR to the parameterised one.
+/// The bare form, which means a normal power-down on every firmware. `AT+QPOWD=1`
+/// works too (EC21EFAR06A03M4G and 08A01M4G); its earlier `ERROR` was the refusal
+/// right after boot, not the parameter.
 async fn power_down(io: &mut ModemIo, buf: &mut [u8]) {
     let started = now();
     let elapsed_ms = || (now().micros_since(&started) / 1000) as u32;

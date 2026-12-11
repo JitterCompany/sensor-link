@@ -20,7 +20,7 @@ use crate::{
     gpio::{Pin, PullupConfig},
     rcc::{self, Clocks},
 };
-use sensor_link_firmware::traits::{BaudRateControl, Suspend};
+use sensor_link_firmware::traits::{BaudRateControl, ErrorReport, Split, Suspend, Suspendable};
 use static_cell::StaticCell;
 
 /// Async UART driver with DMA-driven RX (circular ring) and TX (one-shot).
@@ -833,5 +833,56 @@ unsafe fn deinit(id: UartID) {
     // Disable peripheral clk
     match id {
         UartID::U3 => rcc::disable_rst_usart3(),
+    }
+}
+
+/// The halves the Quectel driver takes: control, transmit, receive.
+impl Split<Tx, Rx, UartControl> for UART {
+    fn split(self) -> (UartControl, Tx, Rx) {
+        (self.control, self.tx, self.rx)
+    }
+}
+
+impl Write for Tx {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+        self.write(buf).await
+    }
+
+    async fn flush(&mut self) -> Result<(), Self::Error> {
+        self.flush().await
+    }
+}
+
+impl Read for Rx {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        self.read(buf).await
+    }
+}
+
+impl Suspendable for Rx {
+    fn is_suspended(&self) -> bool {
+        self.id.is_suspended()
+    }
+
+    async fn await_resume(&self) {
+        poll_fn(|cx| {
+            self.id.shared().resume_waker.register(cx.waker());
+            if !self.id.is_suspended() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await
+    }
+}
+
+impl ErrorReport for Rx {
+    fn error_occurred(&self) -> bool {
+        self.error_occurred
+    }
+
+    fn reset_error(&mut self) {
+        self.error_occurred = false;
     }
 }

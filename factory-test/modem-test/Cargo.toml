@@ -1,6 +1,6 @@
 [package]
 name = "modem-test"
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Jitter"]
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -41,6 +41,14 @@ cortex-m-rt = "0.7.3"
 [[bin]]
 name = "factory_test"
 path = "src/factory_test.rs"
+test = false
+bench = false
+
+# Bench tool, not a factory image: raw AT to the slot over RTT, with power
+# control and IBUS logging. See the header of src/at_bridge.rs.
+[[bin]]
+name = "at_bridge"
+path = "src/at_bridge.rs"
 test = false
 bench = false
 

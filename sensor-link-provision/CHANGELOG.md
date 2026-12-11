@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `--verify` resets an already provisioned board and runs the boot and MQTT
+  checks, without a YubiKey. `--flash` first updates bootloader and firmware
+  and keeps the device's config and certificate.
+  
 ## 1.3.0 - 2026-11-23
 
 - A variant can name its signed image with `signed` in `provision.toml`

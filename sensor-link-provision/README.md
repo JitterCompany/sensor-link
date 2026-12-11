@@ -221,7 +221,13 @@ For bring-up without the GUI:
 # Sign and verify a test certificate with the YubiKey CA (asks for the PIN)
 sensor-link-provision --selftest-sign --zip firmware-build-31.zip
 # Flash a board with a throwaway identity and print the RTT boot log
-sensor-link-provision --flash-test --zip firmware-build-31.zip --variant 0 --uid TEST00001
+# Re-check an already provisioned board: boot check, then the MQTT check.
+# --flash first updates bootloader and firmware, the config region stays.
+sensor-link-provision --verify --zip firmware-build-31.zip --uid ABC123DEF --flash
+# Same, with a device certificate from a development CA, so the board can
+# connect to a broker that trusts it
+sensor-link-provision --flash-test --zip firmware-build-31.zip --uid TEST00001 \
+  --dev-ca-key dev_ca.key --dev-ca-cert dev_ca.pem
 ```
 
 ## Building

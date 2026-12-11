@@ -147,19 +147,41 @@ to be right must not be able to fail a working part on its own. Once a batch has
 through and the log holds real distributions, re-arming it as a hard gate is a one-line
 change: `arm_fault` back to `fail`.
 
-*No* current is judged after the boot timeout, not at power-on (since 2026-12-10). The
-`SL-modem-B-MUXPE mPCIe · EG915N` card makes its own PWRKEY press 180 to 420 ms after
-power-on, so at the step 5 sample it draws almost nothing: about 1 mA, measured on a board
-with the same module (#69). Step 5 now only records the current and arms code 4. When a
-module stays silent until `BOOT_TIMEOUT_MS` (18 s), step 6 measures again and compares
-with the step 5 reading (`modem_silent_rise_ma`). A rise under `MODULE_STARTED_MA` (5 mA)
-is code 5, the module never started; more is code 2, it started and does not talk.
-Measured: empty slot 1 mA, a booted but silent EC21 83 mA. A booting EG915N should rise
-about 10 mA. The rise is used, not the step 3 baseline, because that baseline reads about
-6 mA high: an empty slot comes out at -6 mA against it. The 5 mA is set from the EG915N
-test board, not from the card itself: confirm it from the logs of the first cards
-(`modem_running_delta_ma` on every pass, `modem_silent_rise_ma` on a silent one). The
-cost: an empty slot shows code 5 after the boot timeout, not after 2 s.
+**Code 2 or code 5: decided after the boot timeout** (since 2026-12-10). Both codes mean
+"the module does not answer". The current tells them apart:
+
+| code | the current | what it means |
+|---|---|---|
+| 2 | rose after power-on | the module started, but does not talk |
+| 5 | did not rise | nothing fitted, no rail, or the module never started |
+
+How the test decides:
+
+1. Step 5 measures the current right after power-on. It only uses it for code 4.
+2. If the module stays silent until `BOOT_TIMEOUT_MS` (18 s), step 6 measures again.
+3. The difference between the two is `modem_silent_rise_ma`. Under `MODULE_STARTED_MA`
+   (5 mA) it is code 5, from 5 mA up it is code 2.
+
+Why not decide at power-on, as before: the `SL-modem-B-MUXPE mPCIe · EG915N` card starts its
+module by itself, 180 to 420 ms after power-on. At the step 5 sample it draws about 1 mA,
+the same as an empty slot.
+
+Why the rise, and not the step 3 baseline: that baseline reads about 6 mA high. Against it,
+an empty slot comes out at -6 mA.
+
+Measured rises:
+
+| case | rise |
+|---|---|
+| empty slot | 1 mA |
+| EC21, booted but silent | 83 mA |
+| EG915N, booting | about 10 mA: an estimate from a test board with the module (#69), not measured on the tester |
+
+The 5 mA is provisional: it comes from the test board, not from the card. Check it in the
+logs of the first cards: `modem_running_delta_ma` on every pass, `modem_silent_rise_ma` on
+a silent card.
+
+The cost: an empty slot now shows code 5 after the 18 s boot timeout, not after 2 s.
 
 Pass is defined by communication, never by current alone: the modem answers, the model is
 accepted, the SIM reads READY and the ICCID comes back. Current is what *picks the code*

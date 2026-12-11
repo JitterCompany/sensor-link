@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Host side of the AT bridge (src/at_bridge.rs), over J-Link RTT.
 
-Starts JLinkExe with an RTT telnet port, then forwards lines both ways. Every
-line the board sends is printed and logged with the host's wall-clock time in
-front, so other instruments (a logging PSU, a scope) line up with it.
+Starts JLinkExe with its RTT telnet server on a local TCP port (--port), then
+forwards lines both ways. Every line the board sends is printed and logged with
+the host's wall-clock time in front, so other instruments (a logging PSU, a
+scope) line up with it.
 
 Usage:
     ./at-bridge.py                      # interactive: type AT commands or !on, !off, ...
@@ -27,8 +28,6 @@ import sys
 import threading
 import time
 
-RTT_ADDRESS = "0x2009FF00"
-
 
 def stamp():
     return datetime.datetime.now().isoformat(timespec="milliseconds")
@@ -49,9 +48,10 @@ class Bridge:
             stderr=subprocess.DEVNULL,
             text=True,
         )
-        # The control block is pinned, so J-Link need not scan RAM for it
-        self.jlink.stdin.write(f"exec SetRTTAddr {RTT_ADDRESS}\n")
-        self.jlink.stdin.flush()
+        # With a known control block address, J-Link need not scan RAM for it
+        if args.rtt_address != "scan":
+            self.jlink.stdin.write(f"exec SetRTTAddr {args.rtt_address}\n")
+            self.jlink.stdin.flush()
         self.sock = self._connect(args.port)
         threading.Thread(target=self._reader, daemon=True).start()
 
@@ -141,8 +141,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--script", help="run this script, then exit")
     parser.add_argument("--log", help="append everything to this file")
-    parser.add_argument("--device", default="STM32L4R7ZI")
-    parser.add_argument("--port", type=int, default=19021)
+    parser.add_argument("--device", default="STM32L4R7ZI", help="J-Link device name")
+    parser.add_argument(
+        "--port", type=int, default=19021,
+        help="local TCP port for J-Link's RTT telnet server (change if in use)",
+    )
+    parser.add_argument(
+        "--rtt-address", default="0x2009FF00",
+        help="RTT control block address, pinned in memory.x; 'scan' lets J-Link search RAM",
+    )
     args = parser.parse_args()
 
     bridge = Bridge(args)

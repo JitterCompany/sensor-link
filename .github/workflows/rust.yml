@@ -55,7 +55,11 @@ jobs:
       - name: Clippy (changed files)
         run: ./scripts/clippy-changed.sh "origin/${{ github.base_ref || github.ref_name }}"
       - name: Run Tests
-        run: cargo test --workspace --features sensor-link-firmware/test-mono
+        run: cargo test --workspace --features sensor-link-firmware/test-mono,sensor-link-firmware/mqtt-log
+      # The workspace run has `mqtt-log` on (mock-device enables it too), so
+      # build the library alone to cover the code for applications without it.
+      - name: Check without mqtt-log
+        run: cargo check -p sensor-link-firmware
 
   # The modem factory test firmware is its own embedded workspace (pinned to a
   # sensor-link commit), so the root workspace jobs above never build it.

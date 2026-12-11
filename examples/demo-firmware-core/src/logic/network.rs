@@ -5,7 +5,7 @@
 //! plumbing) are defined here.
 
 pub use sensor_link_firmware::logic::network::{
-    network_task, FirmwareDownloadStart, NetworkClient, ReadOutcome, DEFAULT_TIMEOUT_S,
+    network_task, FirmwareDownloadStart, NetworkClient, NoLogs, ReadOutcome, DEFAULT_TIMEOUT_S,
     INFINITE_TIMEOUT_S, NETWORK_DISCONNECTED_TIMEOUT_MS,
 };
 

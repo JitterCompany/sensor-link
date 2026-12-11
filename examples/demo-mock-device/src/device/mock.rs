@@ -16,7 +16,7 @@ use demo_firmware_core::{
         settings::Settings,
         signal::{AllChannelStatus, CommonSignal, Signal},
         upload, AppState, Cancel, DeviceStatusUpload, FiniteStream, NetworkActionList,
-        NetworkActionNotifier, ProcessingOutputAdapter, ProcessingOutputT, Schedule,
+        NetworkActionNotifier, NoLogs, ProcessingOutputAdapter, ProcessingOutputT, Schedule,
     },
     meta::{firmware::DeviceType, DeviceDescriptor},
     storage::{
@@ -468,11 +468,12 @@ async fn network_task<RX>(
     let mut conn = Client::new(mqtt_driver, client_id);
     let mut desc = DeviceDescriptor::new("tokio", DeviceType::Demo.into(), "mock-device");
 
-    demo_firmware_core::logic::network_task::<_, _, _, _, monotonic_time::Time, _, _>(
+    demo_firmware_core::logic::network_task::<_, _, _, _, monotonic_time::Time, _, _, _>(
         &mut event_queue,
         &mut conn,
         a_rx,
         u_rx,
+        &mut NoLogs,
         &mut desc,
     )
     .await;

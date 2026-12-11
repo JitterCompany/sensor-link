@@ -27,6 +27,8 @@ force-standalone = []
 disable-sleep = []
 # Never start the network task
 offline = []
+# See the BSP feature of the same name
+sl23-i2c-internal-pullups = ["hardware/sl23-i2c-internal-pullups"]
 
 [build-dependencies]
 demo-firmware-core = { workspace = true, features = ["alloc", "use-std"] }

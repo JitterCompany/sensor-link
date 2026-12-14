@@ -71,9 +71,11 @@ Each library crate is released on its own, with a `<crate>-v<version>` tag such
 as `sensor-link-firmware-v0.3.0`. To release:
 
 1. Set `version` in the crate's `Cargo.toml`.
-2. Rename the `## Unreleased` section of the crate's `CHANGELOG.md` to
+2. Run `./scripts/changelog-collect.py`. It moves the entries in `changelog.d/`
+   into the `## Unreleased` section of the `CHANGELOG.md` beside them.
+3. Rename the `## Unreleased` section of the crate's `CHANGELOG.md` to
    `## <version> - <date>`.
-3. Merge to master, then tag that commit and push the tag.
+4. Merge to master, then tag that commit and push the tag.
 
 The *Library release* workflow checks the tag against `Cargo.toml` and publishes
 a GitHub Release. Its notes are the changelog section and it carries a

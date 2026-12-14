@@ -126,8 +126,8 @@ pub struct Board<T> {
     /// U2 SiC473 -> +5V5, which feeds only the SL23 extension connector.
     pub rail_5v5: GpioPowerSwitch<Pin, TriggeredInputPin>,
     /// `mod_io_16` (PE6) on the SL23 connector, J4 column `16`: the fan
-    /// output, active high. Starts low so the fan stays off until the
-    /// settings say otherwise.
+    /// output, active high. Driven low from here on; before this init the
+    /// pin floats, so the fan driver needs a pull-down.
     pub fan: Pin,
     pub leds: Leds,
     /// The SPI1 NOR flash: settings, upload queue and firmware updates

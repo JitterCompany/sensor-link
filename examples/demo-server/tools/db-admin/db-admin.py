@@ -321,9 +321,9 @@ def write_settings(device_ids, values):
 
     Creates the settings row where a device has none yet; the columns `values`
     does not name get their column defaults, which match the protocol defaults
-    (`_1spm`, 900 s). The server picks the change up on its own: it hashes the
-    stored settings every sync and pushes them to the device when that hash
-    stops matching what the device reports.
+    (`_1spm`, 900 s, fan off). The server picks the change up on its own: it
+    hashes the stored settings every sync and pushes them to the device when
+    that hash stops matching what the device reports.
     """
     if not device_ids:
         raise SqlError("no devices selected")

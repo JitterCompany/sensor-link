@@ -359,7 +359,9 @@ impl RTC {
 
         // 2. Write value to RTC_CALR. this auto-sets RECALPF
         {
-            let adjust_ppb = correction.error_ppb;
+            // CALP adds pulses and CALM removes them, so a clock that runs fast
+            // (positive error) needs a negative adjustment
+            let adjust_ppb = -correction.error_ppb;
             let steps: i32 = adjust_ppb / (CAL_RESOLUTION_PPB as i32);
             let (cal_plus512, cal_min) = match steps {
                 // negative: only set 9-bit cal_min value
@@ -407,34 +409,18 @@ impl time::TimestampSource for RTC {
 }
 
 impl time::AdjustableTimestampSource for RTC {
-    fn adjust_us(&self, target_time_us: i64, offset_limit: u32) -> Result<i64, time::Error> {
-        let immediate_adjust = match self.timestamp_us() {
-            Ok(rtc_time) => {
-                let delta = target_time_us - rtc_time;
-                let abs_delta = delta.unsigned_abs();
-                if abs_delta < offset_limit as u64 {
-                    // TODO implement smooth calibration (RTC_CALR)
-                    log::warn!(
-                        "RTC: smooth adjustment not implemented yet! Ignoring delta={abs_delta} us"
-                    );
-                    0
-                } else {
-                    delta
-                }
-            }
-            Err(_) => target_time_us,
-        };
+    fn step_us(&self, delta_us: i64) -> Result<(), time::Error> {
+        let now = self.timestamp_us()?;
+        self.set_us(now + delta_us)
+    }
 
-        if immediate_adjust != 0 {
-            let datetime =
-                DateTime::from_timestamp_micros(target_time_us).ok_or(time::Error::TimeInvalid)?;
-            self.set_time(datetime.naive_utc()).map_err(|e| match e {
-                Error::ClockNotRunning => time::Error::TimeNotTicking,
-                Error::TimeUnknown => time::Error::TimeUnknown,
-                Error::TimeInvalid => time::Error::TimeInvalid,
-            })?;
-        }
-        Ok(immediate_adjust)
+    fn set_us(&self, time_us: i64) -> Result<(), time::Error> {
+        let datetime = DateTime::from_timestamp_micros(time_us).ok_or(time::Error::TimeInvalid)?;
+        self.set_time(datetime.naive_utc()).map_err(|e| match e {
+            Error::ClockNotRunning => time::Error::TimeNotTicking,
+            Error::TimeUnknown => time::Error::TimeUnknown,
+            Error::TimeInvalid => time::Error::TimeInvalid,
+        })
     }
 
     #[inline]

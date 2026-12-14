@@ -12,6 +12,12 @@ impl TimestampSource for FastClock {
         Ok(monotonic_time::now().micros_since(&self.t_0) as i64)
     }
 }
+impl Default for FastClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FastClock {
     pub fn new() -> Self {
         FastClock {
@@ -22,7 +28,12 @@ impl FastClock {
 
 impl AdjustableTimestampSource for FastClock {
     /// Dummy implementation
-    fn adjust_us(&self, _target_time_us: i64, _offset_limit: u32) -> Result<i64, time::Error> {
-        Ok(0)
+    fn step_us(&self, _delta_us: i64) -> Result<(), time::Error> {
+        Ok(())
+    }
+
+    /// Dummy implementation
+    fn set_us(&self, _time_us: i64) -> Result<(), time::Error> {
+        Ok(())
     }
 }

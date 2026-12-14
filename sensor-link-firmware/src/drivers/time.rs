@@ -17,6 +17,7 @@ static TIME_INSTANCE: OnceLock<&dyn AdjustableTimestampSource> = OnceLock::new()
 ///
 /// Note: this function must only be run once. All successive calls will return Error.
 /// See also `init_timer_with()`
+#[allow(clippy::result_unit_err)] // the only failure is "already initialized"
 pub fn init_timer(timer: &'static dyn AdjustableTimestampSource) -> Result<(), ()> {
     init_timer_with(|| timer)
 }
@@ -25,6 +26,7 @@ pub fn init_timer(timer: &'static dyn AdjustableTimestampSource) -> Result<(), (
 ///
 /// This only succeeds the first time: the argument `make_timer` is executed and `Ok` is returned.
 /// Any successive calls return an error without running the provided function.
+#[allow(clippy::result_unit_err)] // the only failure is "already initialized"
 pub fn init_timer_with<F>(make_timer: F) -> Result<(), ()>
 where
     F: FnOnce() -> &'static dyn AdjustableTimestampSource,
@@ -51,16 +53,16 @@ pub fn timestamp_or_default_us() -> i64 {
     timestamp_us().unwrap_or(0)
 }
 
-/// Adjust the time to the given target time
+/// Step the time by `delta_us`, relative to the current time
 ///
-/// If the clock error is below `offset_limit` us, the time is adjusted
-/// gradually, and `None` is returned.
-///
-/// If the clock error is above the limit, the clock is immediately adjusted
-/// and the applied change is returned in microseconds (e.g. -1_000_000 means one second
-/// was subtracted from the clock)
-pub fn adjust_us(target_time_us: i64, offset_limit: u32) -> Result<i64, Error> {
-    instance().adjust_us(target_time_us, offset_limit)
+/// Fails if the clock has no valid time: use [set_us()] for that.
+pub fn step_us(delta_us: i64) -> Result<(), Error> {
+    instance().step_us(delta_us)
+}
+
+/// Set the time to `time_us` microseconds since unix epoch
+pub fn set_us(time_us: i64) -> Result<(), Error> {
+    instance().set_us(time_us)
 }
 
 /// Calibrate the clocksource by correcting it by the specified amount
@@ -120,15 +122,14 @@ pub trait TimestampSource {
 }
 
 pub trait AdjustableTimestampSource: TimestampSource {
-    /// Adjust the time to the given target time
+    /// Step the time by `delta_us`, relative to the current time
     ///
-    /// If the clock error is below `offset_limit` us, the time is adjusted
-    /// gradually, and `None` is returned.
-    ///
-    /// If the clock error is above the limit, the clock is immediately adjusted
-    /// and the applied change is returned in microseconds (e.g. -1_000_000 means one second
-    /// was subtracted from the clock)
-    fn adjust_us(&self, target_time_us: i64, offset_limit: u32) -> Result<i64, Error>;
+    /// Implementers should make the step as atomic as the hardware allows.
+    /// Gradual adjustment is done through [Self::calibrate].
+    fn step_us(&self, delta_us: i64) -> Result<(), Error>;
+
+    /// Set the time to `time_us` microseconds since unix epoch, also when it has no valid time
+    fn set_us(&self, time_us: i64) -> Result<(), Error>;
 
     /// Calibrate the clocksource by correcting it for the given error
     ///
@@ -189,7 +190,11 @@ impl TimestampSource for DummySource {
     }
 }
 impl AdjustableTimestampSource for DummySource {
-    fn adjust_us(&self, _target_time_us: i64, _offset_limit: u32) -> Result<i64, Error> {
+    fn step_us(&self, _delta_us: i64) -> Result<(), Error> {
+        Err(Error::TimeUnknown)
+    }
+
+    fn set_us(&self, _time_us: i64) -> Result<(), Error> {
         Err(Error::TimeUnknown)
     }
 }
@@ -197,7 +202,7 @@ impl AdjustableTimestampSource for DummySource {
 /// Time Correction: keeps track of error between two timers and calculates drift correction
 ///
 /// Used by `CombinedTime` for combining two clocks sources.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct TimeCorrection {
     /// Set after first update() or if initialized via new()
     is_initialized: bool,
@@ -213,18 +218,6 @@ pub struct TimeCorrection {
 
     /// Error at t=last_corrected. Apply an extra (fixed) slope to counter this
     error: i32,
-}
-
-impl Default for TimeCorrection {
-    fn default() -> Self {
-        Self {
-            is_initialized: false,
-            offset: 0,
-            last_corrected: 0,
-            slope: 0,
-            error: 0,
-        }
-    }
 }
 
 // 'normal' clock sync interval
@@ -513,8 +506,12 @@ where
     AC: AdjustableTimestampSource,
     FC: TimestampSource,
 {
-    fn adjust_us(&self, target_time_us: i64, offset_limit: u32) -> Result<i64, Error> {
-        self.accurate_clock.adjust_us(target_time_us, offset_limit)
+    fn step_us(&self, delta_us: i64) -> Result<(), Error> {
+        self.accurate_clock.step_us(delta_us)
+    }
+
+    fn set_us(&self, time_us: i64) -> Result<(), Error> {
+        self.accurate_clock.set_us(time_us)
     }
 
     fn calibrate(&self, correction: &time_adjust::TotalDriftError) -> Result<(), CalError> {

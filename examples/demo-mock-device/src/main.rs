@@ -100,6 +100,8 @@ async fn main() {
         std::process::exit(1);
     }
     if args.tls {
+        // The demo talks to a local broker: post-quantum key exchange is not needed
+        #[allow(deprecated)]
         rustls::crypto::ring::default_provider()
             .install_default()
             .expect("Failed to install the TLS crypto provider");
@@ -192,9 +194,13 @@ impl TimestampSource for Timer {
 }
 
 impl AdjustableTimestampSource for Timer {
-    fn adjust_us(&self, _target_time_us: i64, _offset_limit: u32) -> Result<i64, time::Error> {
-        // Ignore for Mock sensor, we are not going to change system time.
-        Ok(0)
+    // Ignore for Mock sensor, we are not going to change system time.
+    fn step_us(&self, _delta_us: i64) -> Result<(), time::Error> {
+        Ok(())
+    }
+
+    fn set_us(&self, _time_us: i64) -> Result<(), time::Error> {
+        Ok(())
     }
 }
 

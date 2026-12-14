@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use demo_protocol::{
     data::std::Data,
     online::Online,
-    settings::{DataRate, Settings},
+    settings::{DataRate, FanMode, Settings},
     status::{DeviceStatus as ProtocolDeviceStatus, Status as BaseStatus},
     DeviceType, EventPayload,
 };
@@ -327,6 +327,8 @@ pub(crate) struct DeviceSettingsRow {
     #[diesel(deserialize_as = String)]
     pub data_rate: DbText<DataRate>,
     pub sync_interval_s: i32,
+    #[diesel(deserialize_as = String)]
+    pub fan: DbText<FanMode>,
 }
 
 impl From<DeviceSettingsRow> for Settings {
@@ -338,6 +340,7 @@ impl From<DeviceSettingsRow> for Settings {
         Self {
             data_rate: row.data_rate.0,
             sync_interval_s: row.sync_interval_s,
+            fan: row.fan.0,
             hash: 0,
         }
     }

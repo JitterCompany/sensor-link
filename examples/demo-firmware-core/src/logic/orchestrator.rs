@@ -27,6 +27,7 @@ use crate::{
 use demo_protocol::{
     cmd::Cmd,
     event::{CommonEvent, Event},
+    settings::FanMode,
     status::DeviceStatus,
 };
 use serde::{Deserialize, Serialize};
@@ -131,6 +132,9 @@ pub enum Action {
     StartMeasuring(Settings),
     StopMeasuring,
     ApplySettings(Settings),
+    /// Drive the fan output: at boot from the stored settings, then on every
+    /// settings update
+    SetFan(FanMode),
     ScheduleTimer(ScheduleChanges),
     FeedWatchdog,
 }
@@ -741,6 +745,7 @@ where
                     log::trace!(target: "Orch", "Settings read");
                     let network_action = self.process_new_settings(settings);
                     self.send_network_action(network_action).await.ok();
+                    actions.push(Action::SetFan(self.settings.fan)).ok();
                 } else {
                     log::warn!(target: "Orch", "Failed to read settings");
                 }
@@ -1057,6 +1062,7 @@ where
                 actions
                     .push(Action::ApplySettings(self.settings.clone()))
                     .ok();
+                actions.push(Action::SetFan(self.settings.fan)).ok();
 
                 self.determine_state().await
             }
@@ -1349,8 +1355,16 @@ mod tests {
         ProtoSettings {
             data_rate: DataRate::default(),
             sync_interval_s,
+            fan: FanMode::Off,
             hash,
         }
+    }
+
+    fn fan_action(actions: &[Action]) -> Option<FanMode> {
+        actions.iter().find_map(|a| match a {
+            Action::SetFan(mode) => Some(*mode),
+            _ => None,
+        })
     }
 
     fn applied_settings(actions: &[Action]) -> Option<&Settings> {
@@ -1923,6 +1937,42 @@ mod tests {
         assert_eq!(applied.sync_interval_s, 1800);
         assert_eq!(applied.data_rate, DataRate::_1SPS);
         assert_eq!(orch.status.settings_hash, 1);
+    }
+
+    /// The fan follows each settings update.
+    #[tokio::test]
+    async fn test_orchestrator_settings_switch_fan() {
+        let mut orch = init_in_state(AppState::Active);
+
+        let mut settings = proto_settings(0, 1);
+        settings.fan = FanMode::On;
+        orch.signal_sender()
+            .send(Signal::Settings(settings))
+            .await
+            .unwrap();
+        assert_eq!(fan_action(&orch.run().await), Some(FanMode::On));
+
+        orch.signal_sender()
+            .send(Signal::Settings(proto_settings(0, 2)))
+            .await
+            .unwrap();
+        assert_eq!(fan_action(&orch.run().await), Some(FanMode::Off));
+    }
+
+    /// A reboot restores the fan from the stored settings.
+    #[tokio::test]
+    async fn test_orchestrator_boot_restores_fan() {
+        let mut orch = init_in_state(AppState::Boot);
+        orch.app.store().initialize_writeable(true).await.unwrap();
+        let mut settings = proto_settings(0, 7);
+        settings.fan = FanMode::On;
+        orch.app.store().write_settings(&settings).await.unwrap();
+
+        orch.signal_sender()
+            .send(Signal::Common(CommonSignal::Booted(BootReason::PowerOn)))
+            .await
+            .unwrap();
+        assert_eq!(fan_action(&orch.run().await), Some(FanMode::On));
     }
 
     /// New settings during a firmware update are ignored and stay unconfirmed.

@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     client::DeviceStatusUpload,
     settings,
-    time_adjust::{self, ClockErrorEstimate},
+    time_adjust::{self, ClockErrorEstimate, OffsetAction, OffsetPolicy},
     NetworkActionNotifyWriter,
 };
 
@@ -560,28 +560,38 @@ where
                     }
                 }
 
-                // TODO time::adjust_us is deprecated
-                let offset_limit = match self.state {
-                    // during measuring: only adjust if deviation > 1 second
-                    // adjustments may cause artifacts in e.g. trace data
-                    AppState::TryStart | AppState::Active | AppState::TryStop => 1_000_000,
+                let policy = match self.state {
+                    // during measuring: only step if deviation > 1 second
+                    // steps may cause artifacts in e.g. trace data
+                    AppState::TryStart | AppState::Active | AppState::TryStop => OffsetPolicy {
+                        dead_band_us: 1_000_000,
+                        ..OffsetPolicy::STEP
+                    },
 
-                    // not measuring: immediately adjust even for small deviation.
-                    // 200ms is a bit arbitrary, but selected to be > 100ms and << 1sec
                     AppState::Boot
                     | AppState::Ready
                     | AppState::Standby
                     | AppState::NoConfig
                     | AppState::ErrorRecovery
                     | AppState::Error
-                    | AppState::FirmwareUpdate => 200_000,
+                    | AppState::FirmwareUpdate => OffsetPolicy::STEP,
                 };
-                match time::adjust_us(t_network.timestamp_server_us, offset_limit) {
-                    Ok(t) => {
-                        log::info!(target: "Orch", "Time adjusted with: {t} us");
+                if time::timestamp_us().is_err() {
+                    match time::set_us(t_network.midpoint_us()) {
+                        Ok(()) => log::info!(target: "Orch", "Time set"),
+                        Err(err) => log::error!(target: "Orch", "Failed to set time: {err:?}"),
                     }
-                    Err(err) => {
-                        log::error!(target: "Orch", "Failed to adjust time: {err:?}")
+                } else if let OffsetAction::Step { delta_us } = self
+                    .clock_estimate
+                    .plan_offset(t_local, &t_network, &policy)
+                {
+                    // A step-only policy never slews, so no slew needs to stop
+                    match time::step_us(delta_us) {
+                        Ok(()) => {
+                            self.clock_estimate.offset_stepped(delta_us);
+                            log::info!(target: "Orch", "Time stepped by {delta_us} us");
+                        }
+                        Err(err) => log::error!(target: "Orch", "Failed to step time: {err:?}"),
                     }
                 }
                 // Reschedule wall-clock-time sensitive timers:
@@ -1317,8 +1327,12 @@ mod tests {
         }
     }
     impl time::AdjustableTimestampSource for Timer {
-        fn adjust_us(&self, _target_time_us: i64, _offset_limit: u32) -> Result<i64, time::Error> {
-            Ok(0)
+        fn step_us(&self, _delta_us: i64) -> Result<(), time::Error> {
+            Ok(())
+        }
+
+        fn set_us(&self, _time_us: i64) -> Result<(), time::Error> {
+            Ok(())
         }
     }
 

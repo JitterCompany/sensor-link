@@ -16,6 +16,72 @@ pub const CORRECTION_ERROR_MAX_PPB: i32 = 500_000_000;
 const _: () = assert!(CORRECTION_ERROR_MAX_PPB > 0);
 pub const CORRECTION_ERROR_MAX_PPB_U32: u32 = CORRECTION_ERROR_MAX_PPB as u32;
 
+/// Wall clock offsets up to this are left alone: they are within network latency jitter
+pub const OFFSET_DEAD_BAND_US: u32 = 100_000;
+
+/// Offsets up to this are slewed, larger ones are stepped (see [OffsetPolicy::SLEW])
+pub const OFFSET_STEP_LIMIT_US: u32 = 10_000_000;
+
+/// Frequency change used to slew the wall clock: 1 s takes about 83 minutes
+pub const SLEW_RATE_PPB: u32 = 200_000;
+
+/// Network times kept to estimate the wall clock offset from
+const OFFSET_SAMPLES: usize = 4;
+
+/// How the wall clock is brought to network time
+#[derive(Clone, Copy, Debug)]
+pub struct OffsetPolicy {
+    /// Offsets up to this are ignored
+    pub dead_band_us: u32,
+
+    /// Offsets up to this are slewed, larger ones are stepped. Zero always steps.
+    pub step_limit_us: u32,
+
+    /// Frequency change used to slew
+    pub slew_rate_ppb: u32,
+}
+
+impl OffsetPolicy {
+    /// Keeps timestamps monotonic: only offsets above the step limit jump the clock
+    pub const SLEW: Self = Self {
+        dead_band_us: OFFSET_DEAD_BAND_US,
+        step_limit_us: OFFSET_STEP_LIMIT_US,
+        slew_rate_ppb: SLEW_RATE_PPB,
+    };
+
+    /// Converges fastest: every offset outside the dead band jumps the clock
+    pub const STEP: Self = Self {
+        step_limit_us: 0,
+        ..Self::SLEW
+    };
+}
+
+/// What the caller does to the wall clock after [ClockErrorEstimate::plan_offset]
+#[derive(Debug, PartialEq)]
+pub enum OffsetAction {
+    /// The offset is inside the dead band, or a running slew already covers it
+    None,
+
+    /// A slew started: calibrate with [ClockErrorEstimate::drift_estimate] now,
+    /// then call [ClockErrorEstimate::finish_slew] after `duration_us`.
+    Slew { offset_us: i64, duration_us: i64 },
+
+    /// Calibrate with [ClockErrorEstimate::drift_estimate], since a running slew was stopped.
+    /// Then step the wall clock by `delta_us` and report success with
+    /// [ClockErrorEstimate::offset_stepped].
+    Step { delta_us: i64 },
+}
+
+/// Result of [ClockErrorEstimate::finish_slew]
+#[derive(Debug, PartialEq)]
+pub enum SlewProgress {
+    /// No slew is running (any more): calibrate with [ClockErrorEstimate::drift_estimate]
+    Done,
+
+    /// The slew runs this much longer (drift-corrected microseconds)
+    Remaining(i64),
+}
+
 #[derive(Clone)]
 pub struct TempErrorEstimate {
     pub error_ppb: i32,
@@ -99,9 +165,80 @@ struct TempCorrectedMono(i64);
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct DriftCorrectedMono(i64);
 
-// TODO implement support for offset adjustment. See issue #427.
 pub struct ClockErrorEstimate {
     drift: ClockDriftEstimate,
+    offset: AppliedOffset,
+    offset_samples: heapless::Deque<OffsetSample, OFFSET_SAMPLES>,
+}
+
+/// Offset applied to the wall clock on top of drift correction:
+/// `wall = drift_corrected + applied(drift_corrected)`
+#[derive(Default)]
+struct AppliedOffset {
+    /// Steps and finished slews
+    settled_us: i64,
+    slew: Option<Slew>,
+}
+
+struct Slew {
+    start: DriftCorrectedMono,
+
+    /// Planned end. The slew keeps running until it is settled.
+    end: DriftCorrectedMono,
+
+    /// Positive: the wall clock gains on drift-corrected time
+    rate_ppb: i32,
+}
+
+impl Slew {
+    fn gained_us(&self, t: DriftCorrectedMono) -> i64 {
+        slope_correct((t.0 - self.start.0).max(0), self.rate_ppb)
+    }
+}
+
+impl AppliedOffset {
+    /// Offset once the running slew ends as planned
+    fn planned_us(&self) -> i64 {
+        self.settled_us
+            + self
+                .slew
+                .as_ref()
+                .map_or(0, |slew| slew.gained_us(slew.end))
+    }
+
+    fn to_drift_corrected(&self, wall: i64) -> DriftCorrectedMono {
+        let unslewed = wall - self.settled_us;
+        match &self.slew {
+            Some(slew) if unslewed > slew.start.0 => DriftCorrectedMono(
+                slew.start.0 + reverse_slope_convert(unslewed - slew.start.0, -slew.rate_ppb),
+            ),
+            _ => DriftCorrectedMono(unslewed),
+        }
+    }
+
+    /// Stop the slew at `t`, keeping what it gained
+    fn settle(&mut self, t: DriftCorrectedMono) {
+        if let Some(slew) = self.slew.take() {
+            self.settled_us += slew.gained_us(t);
+        }
+    }
+}
+
+/// A network time, as the offset of true time from drift-corrected time.
+/// It stays valid for as long as the drift estimate holds.
+#[derive(Clone, Copy)]
+struct OffsetSample {
+    at: DriftCorrectedMono,
+    offset_us: i64,
+    half_width_us: u32,
+}
+
+impl OffsetSample {
+    /// Its own uncertainty, plus what the drift uncertainty adds since it was taken
+    fn uncertainty_us(&self, now: DriftCorrectedMono, drift_uncertainty_ppb: u32) -> i64 {
+        let drift_ppb = drift_uncertainty_ppb.min(CORRECTION_ERROR_MAX_PPB_U32) as i32;
+        i64::from(self.half_width_us) + slope_correct((now.0 - self.at.0).abs(), drift_ppb)
+    }
 }
 
 /// Clock calibration data: may be persisted across reboots
@@ -150,6 +287,8 @@ impl ClockErrorEstimate {
         let cal: ClockCalibration = initial_calibration.into();
         Self {
             drift: ClockDriftEstimate::new(cal.into()),
+            offset: AppliedOffset::default(),
+            offset_samples: heapless::Deque::new(),
         }
     }
 
@@ -170,8 +309,10 @@ impl ClockErrorEstimate {
         temp_adjust: TempErrorEstimate,
     ) -> TotalDriftError {
         let (t_raw, t_temp) = self.convert_to_temp_corrected(timestamp);
-        self.drift
-            .update_temp_correction(t_raw, t_temp, temp_adjust)
+        let _ = self
+            .drift
+            .update_temp_correction(t_raw, t_temp, temp_adjust);
+        self.drift_estimate()
     }
 
     /// Update clock drift estimate based on comparison with a reference clock
@@ -192,9 +333,98 @@ impl ClockErrorEstimate {
             .update_network_time(t_temp, t_drift, network_time)
     }
 
-    /// Estimate the total drift error including temperature effects
+    /// Estimate the total drift error including temperature effects, minus a running slew.
+    ///
+    /// Calibrate the clock with this. To persist the calibration, use [Self::calibration()].
     pub fn drift_estimate(&self) -> TotalDriftError {
-        self.drift.estimate()
+        let mut estimate = self.drift.estimate();
+        if let Some(slew) = &self.offset.slew {
+            estimate.error_ppb = estimate
+                .error_ppb
+                .saturating_sub(slew.rate_ppb)
+                .clamp(-CORRECTION_ERROR_MAX_PPB, CORRECTION_ERROR_MAX_PPB);
+        }
+        estimate
+    }
+
+    /// Estimate the wall clock offset from a network time, and decide how to correct it
+    ///
+    /// The estimate is the midpoint of the latency bound, taken from the recent network time
+    /// with the smallest uncertainty. A running slew counts as already applied.
+    pub fn plan_offset(
+        &mut self,
+        timestamp: Timestamp,
+        network_time: &NetworkTime,
+        policy: &OffsetPolicy,
+    ) -> OffsetAction {
+        let (_, now) = self.convert_to_drift_corrected(timestamp);
+        let sample = OffsetSample {
+            at: now,
+            offset_us: network_time.midpoint_us() - now.0,
+            half_width_us: network_time.latency_estimate_us / 2,
+        };
+        if self.offset_samples.is_full() {
+            self.offset_samples.pop_front();
+        }
+        let _ = self.offset_samples.push_back(sample);
+
+        let drift_uncertainty_ppb = self.drift.estimate().uncertainty_ppb;
+        let best = self
+            .offset_samples
+            .iter()
+            .min_by_key(|s| s.uncertainty_us(now, drift_uncertainty_ppb))
+            .copied()
+            .unwrap_or(sample);
+
+        let remaining_us = best.offset_us - self.offset.planned_us();
+        if remaining_us.unsigned_abs() <= u64::from(policy.dead_band_us) {
+            return OffsetAction::None;
+        }
+
+        self.offset.settle(now);
+        let offset_us = best.offset_us - self.offset.settled_us;
+        if offset_us.unsigned_abs() > u64::from(policy.step_limit_us) || policy.slew_rate_ppb == 0 {
+            log::info!(target: "core::time_adjust", "step {offset_us} us");
+            return OffsetAction::Step {
+                delta_us: offset_us,
+            };
+        }
+
+        let rate_ppb = policy.slew_rate_ppb.min(CORRECTION_ERROR_MAX_PPB_U32) as i32;
+        let duration_us = offset_us.abs() * 1_000_000_000 / i64::from(rate_ppb);
+        self.offset.slew = Some(Slew {
+            start: now,
+            end: DriftCorrectedMono(now.0 + duration_us),
+            rate_ppb: rate_ppb * offset_us.signum() as i32,
+        });
+        log::info!(target: "core::time_adjust", "slew {offset_us} us in {} s", duration_us / 1_000_000);
+        OffsetAction::Slew {
+            offset_us,
+            duration_us,
+        }
+    }
+
+    /// Record a step from [OffsetAction::Step] that the clock applied
+    pub fn offset_stepped(&mut self, delta_us: i64) {
+        self.offset.settled_us += delta_us;
+    }
+
+    /// End the running slew if its planned end has passed
+    ///
+    /// A timer may fire early when it runs off a different clock: reschedule it for
+    /// [SlewProgress::Remaining].
+    pub fn finish_slew(&mut self, timestamp: Timestamp) -> SlewProgress {
+        let (_, now) = self.convert_to_drift_corrected(timestamp);
+        let Some(slew) = &self.offset.slew else {
+            return SlewProgress::Done;
+        };
+        let remaining_us = slew.end.0 - now.0;
+        if remaining_us > 0 {
+            return SlewProgress::Remaining(remaining_us);
+        }
+        self.offset.settle(now);
+        log::info!(target: "core::time_adjust", "slew done, offset {} us", self.offset.settled_us);
+        SlewProgress::Done
     }
 
     /// Convert a timestamp to raw + temp-corrected monotonic units for internal calculations
@@ -228,10 +458,8 @@ impl ClockErrorEstimate {
             }
 
             // Reverse offset AND drift correction to get the TempCorrectedMono timestamp
-            Timestamp::OffsetAdjusted(time_offset_adj) => {
-                // TODO implement #427
-                // for now assume offsetadjusted==driftcorrected
-                let drift_corr = DriftCorrectedMono(time_offset_adj);
+            Timestamp::OffsetAdjusted(wall) => {
+                let drift_corr = self.offset.to_drift_corrected(wall);
 
                 let temp_corr = self
                     .drift
@@ -280,10 +508,8 @@ impl ClockErrorEstimate {
             }
 
             // Reverse offset AND drift correction to get the TempCorrectedMono timestamp
-            Timestamp::OffsetAdjusted(time_offset_adj) => {
-                // TODO implement #427
-                // for now assume offsetadjusted==driftcorrected
-                let drift_corr = DriftCorrectedMono(time_offset_adj);
+            Timestamp::OffsetAdjusted(wall) => {
+                let drift_corr = self.offset.to_drift_corrected(wall);
 
                 let temp_corr = self
                     .drift
@@ -979,10 +1205,392 @@ mod test {
             assert!((est.error_ppb - -81_234).abs() < 10 + 400);
         }
     }
+
+    const WALL_T0: i64 = 1_700_000_000_000_000;
+    const DAY_US: i64 = 86_400_000_000;
+
+    fn exact_network_time(true_us: i64) -> NetworkTime {
+        NetworkTime {
+            timestamp_server_us: true_us,
+            latency_estimate_us: 0,
+        }
+    }
+
+    #[test]
+    fn offset_inside_dead_band_is_ignored() {
+        let mut est = ClockErrorEstimate::new(DriftError(ErrorEstimate::zero()));
+        let network_time = NetworkTime {
+            timestamp_server_us: WALL_T0 + 50_000,
+            latency_estimate_us: 40_000,
+        };
+        let action = est.plan_offset(
+            Timestamp::OffsetAdjusted(WALL_T0),
+            &network_time,
+            &OffsetPolicy::SLEW,
+        );
+        assert_eq!(OffsetAction::None, action);
+    }
+
+    #[test]
+    fn small_offset_slews_through_drift_estimate() {
+        let mut est = ClockErrorEstimate::new(DriftError(ErrorEstimate {
+            error_ppb: -140_000,
+            uncertainty_ppb: 40_000,
+        }));
+        let action = est.plan_offset(
+            Timestamp::OffsetAdjusted(WALL_T0),
+            &exact_network_time(WALL_T0 + 1_000_000),
+            &OffsetPolicy::SLEW,
+        );
+        assert_eq!(
+            OffsetAction::Slew {
+                offset_us: 1_000_000,
+                duration_us: 5_000_000_000,
+            },
+            action
+        );
+
+        // Gaining time means running faster: a lower error than the drift alone
+        assert_eq!(-340_000, est.drift_estimate().error_ppb);
+        assert_eq!(-140_000, DriftError::from(est.calibration()).0.error_ppb);
+
+        assert_eq!(
+            SlewProgress::Remaining(1_000_000_000),
+            est.finish_slew(Timestamp::OffsetAdjusted(WALL_T0 + 4_000_800_000))
+        );
+        assert_eq!(
+            SlewProgress::Done,
+            est.finish_slew(Timestamp::OffsetAdjusted(WALL_T0 + 5_001_000_000))
+        );
+        assert_eq!(-140_000, est.drift_estimate().error_ppb);
+
+        // The slew is accounted for: the same true time no longer shows an offset
+        let action = est.plan_offset(
+            Timestamp::OffsetAdjusted(WALL_T0 + 5_001_000_000),
+            &exact_network_time(WALL_T0 + 5_001_000_000),
+            &OffsetPolicy::SLEW,
+        );
+        assert_eq!(OffsetAction::None, action);
+    }
+
+    #[test]
+    fn negative_offset_slews_slower() {
+        let mut est = ClockErrorEstimate::new(DriftError(ErrorEstimate::zero()));
+        let action = est.plan_offset(
+            Timestamp::OffsetAdjusted(WALL_T0),
+            &exact_network_time(WALL_T0 - 500_000),
+            &OffsetPolicy::SLEW,
+        );
+        assert_eq!(
+            OffsetAction::Slew {
+                offset_us: -500_000,
+                duration_us: 2_500_000_000,
+            },
+            action
+        );
+        assert_eq!(200_000, est.drift_estimate().error_ppb);
+    }
+
+    #[test]
+    fn large_offset_steps() {
+        let mut est = ClockErrorEstimate::new(DriftError(ErrorEstimate::zero()));
+        let action = est.plan_offset(
+            Timestamp::OffsetAdjusted(WALL_T0),
+            &exact_network_time(WALL_T0 + 20_000_000),
+            &OffsetPolicy::SLEW,
+        );
+        assert_eq!(
+            OffsetAction::Step {
+                delta_us: 20_000_000
+            },
+            action
+        );
+        est.offset_stepped(20_000_000);
+
+        let action = est.plan_offset(
+            Timestamp::OffsetAdjusted(WALL_T0 + 20_000_000),
+            &exact_network_time(WALL_T0 + 20_000_000),
+            &OffsetPolicy::SLEW,
+        );
+        assert_eq!(OffsetAction::None, action);
+    }
+
+    #[test]
+    fn step_policy_steps_small_offsets() {
+        let mut est = ClockErrorEstimate::new(DriftError(ErrorEstimate::zero()));
+        let action = est.plan_offset(
+            Timestamp::OffsetAdjusted(WALL_T0),
+            &exact_network_time(WALL_T0 + 300_000),
+            &OffsetPolicy::STEP,
+        );
+        assert_eq!(OffsetAction::Step { delta_us: 300_000 }, action);
+    }
+
+    #[test]
+    fn step_stops_running_slew() {
+        let mut est = ClockErrorEstimate::new(DriftError(ErrorEstimate::zero()));
+        let _ = est.plan_offset(
+            Timestamp::OffsetAdjusted(WALL_T0),
+            &exact_network_time(WALL_T0 + 1_000_000),
+            &OffsetPolicy::SLEW,
+        );
+
+        // Halfway, half a second has been gained, but the clock fell another half second behind
+        let action = est.plan_offset(
+            Timestamp::OffsetAdjusted(WALL_T0 + 2_500_500_000),
+            &exact_network_time(WALL_T0 + 2_501_500_000),
+            &OffsetPolicy::STEP,
+        );
+        let OffsetAction::Step { delta_us } = action else {
+            panic!("expected a step, got {action:?}");
+        };
+        assert!((delta_us - 1_000_000).abs() <= 1, "{delta_us}");
+        assert_eq!(0, est.drift_estimate().error_ppb);
+    }
+
+    #[test]
+    fn offset_trusts_the_tightest_latency_bound() {
+        let mut est = ClockErrorEstimate::new(DriftError(ErrorEstimate {
+            error_ppb: 0,
+            uncertainty_ppb: 1_000,
+        }));
+
+        // True time is WALL_T0 + 1 s. Tight bound first, then a loose one
+        // that happened to have all its latency on the return leg.
+        let _ = est.plan_offset(
+            Timestamp::OffsetAdjusted(WALL_T0),
+            &NetworkTime {
+                timestamp_server_us: WALL_T0 + 1_000_000 - 10_000,
+                latency_estimate_us: 20_000,
+            },
+            &OffsetPolicy::STEP,
+        );
+        est.offset_stepped(1_000_000);
+
+        let action = est.plan_offset(
+            Timestamp::OffsetAdjusted(WALL_T0 + 1_000_000 + 60_000_000),
+            &NetworkTime {
+                timestamp_server_us: WALL_T0 + 1_000_000 + 60_000_000 - 1_900_000,
+                latency_estimate_us: 1_900_000,
+            },
+            &OffsetPolicy::STEP,
+        );
+        assert_eq!(OffsetAction::None, action);
+    }
+
+    /// Deterministic pseudo-random numbers for the simulations
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn below(&mut self, max: u32) -> u32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) % u64::from(max.max(1))) as u32
+        }
+    }
+
+    /// RTC with a crystal error and a smooth calibration in steps of about 0.954 ppm
+    struct SimRtc {
+        true_us: i64,
+        /// Femtoseconds keep the integration exact over weeks
+        wall_fs: i128,
+        crystal_ppb: i64,
+        cal_ppb: i64,
+    }
+
+    impl SimRtc {
+        const CAL_STEP_PPB: i64 = 954;
+
+        fn wall_us(&self) -> i64 {
+            (self.wall_fs / 1_000_000_000) as i64
+        }
+
+        fn advance(&mut self, dt_us: i64) {
+            self.true_us += dt_us;
+            let rate_ppb = self.crystal_ppb - self.cal_ppb;
+            self.wall_fs += i128::from(dt_us) * i128::from(1_000_000_000 + rate_ppb);
+        }
+
+        fn calibrate(&mut self, estimate: &TotalDriftError) {
+            self.cal_ppb = i64::from(estimate.error_ppb) / Self::CAL_STEP_PPB * Self::CAL_STEP_PPB;
+        }
+
+        fn step(&mut self, delta_us: i64) {
+            self.wall_fs += i128::from(delta_us) * 1_000_000_000;
+        }
+    }
+
+    #[derive(Default, Debug)]
+    struct SimReport {
+        steps: u32,
+        slews: u32,
+        max_late_error_us: i64,
+        backwards: u32,
+    }
+
+    /// Run a device that syncs every 15 minutes with latency bounds up to `max_bound_us`.
+    /// Errors are tracked from `settle_us` on.
+    fn simulate(
+        est: &mut ClockErrorEstimate,
+        rtc: &mut SimRtc,
+        policy: &OffsetPolicy,
+        max_bound_us: u32,
+        duration_us: i64,
+        settle_us: i64,
+    ) -> SimReport {
+        const TICK_US: i64 = 10_000_000;
+        const SYNC_EVERY_TICKS: i64 = 90;
+
+        let mut rng = Lcg(427);
+        let mut report = SimReport::default();
+        let mut slew_end: Option<i64> = None;
+        let start_us = rtc.true_us;
+        rtc.calibrate(&est.drift_estimate());
+
+        for tick in 0..duration_us / TICK_US {
+            let wall_before = rtc.wall_us();
+            rtc.advance(TICK_US);
+            if rtc.wall_us() <= wall_before {
+                report.backwards += 1;
+            }
+
+            if slew_end.is_some_and(|end| rtc.true_us >= end) {
+                slew_end = None;
+                match est.finish_slew(Timestamp::OffsetAdjusted(rtc.wall_us())) {
+                    SlewProgress::Done => rtc.calibrate(&est.drift_estimate()),
+                    SlewProgress::Remaining(us) => slew_end = Some(rtc.true_us + us),
+                }
+            }
+
+            if tick % SYNC_EVERY_TICKS != 0 {
+                continue;
+            }
+            let bound_us = rng.below(max_bound_us);
+            let return_leg_us = rng.below(bound_us);
+            let network_time = NetworkTime {
+                timestamp_server_us: rtc.true_us - i64::from(return_leg_us),
+                latency_estimate_us: bound_us,
+            };
+            let t_local = Timestamp::OffsetAdjusted(rtc.wall_us());
+            let drift_updated = est
+                .update_network_time(t_local, network_time.clone())
+                .is_ok();
+            let action = est.plan_offset(t_local, &network_time, policy);
+            match action {
+                OffsetAction::None => {}
+                OffsetAction::Slew { duration_us, .. } => {
+                    report.slews += 1;
+                    slew_end = Some(rtc.true_us + duration_us);
+                }
+                OffsetAction::Step { delta_us } => {
+                    report.steps += 1;
+                    slew_end = None;
+                    rtc.step(delta_us);
+                    est.offset_stepped(delta_us);
+                }
+            }
+            if drift_updated || action != OffsetAction::None {
+                rtc.calibrate(&est.drift_estimate());
+            }
+
+            if rtc.true_us - start_us >= settle_us {
+                let error_us = (rtc.wall_us() - rtc.true_us).abs();
+                report.max_late_error_us = report.max_late_error_us.max(error_us);
+            }
+        }
+        report
+    }
+
+    #[test]
+    fn simulated_slew_converges_without_steps() {
+        let mut est = ClockErrorEstimate::new(DriftError(ErrorEstimate {
+            error_ppb: -140_000,
+            uncertainty_ppb: 40_000,
+        }));
+        let mut rtc = SimRtc {
+            true_us: WALL_T0,
+            wall_fs: i128::from(WALL_T0 + 3_000_000) * 1_000_000_000,
+            crystal_ppb: -165_000,
+            cal_ppb: 0,
+        };
+
+        let report = simulate(
+            &mut est,
+            &mut rtc,
+            &OffsetPolicy::SLEW,
+            300_000,
+            14 * DAY_US,
+            2 * DAY_US,
+        );
+        println!("{report:?}");
+
+        assert_eq!(0, report.steps);
+        assert_eq!(0, report.backwards);
+        assert!(report.max_late_error_us < 250_000);
+
+        // The drift estimate must not have learned the slews
+        let drift = DriftError::from(est.calibration()).0;
+        assert!((drift.error_ppb - -165_000).abs() < 2_000, "{drift:?}");
+    }
+
+    #[test]
+    fn simulated_dead_band_ignores_latency_jitter() {
+        let mut est = ClockErrorEstimate::new(DriftError(ErrorEstimate::zero()));
+        let mut rtc = SimRtc {
+            true_us: WALL_T0,
+            wall_fs: i128::from(WALL_T0) * 1_000_000_000,
+            crystal_ppb: 0,
+            cal_ppb: 0,
+        };
+
+        let report = simulate(
+            &mut est,
+            &mut rtc,
+            &OffsetPolicy::SLEW,
+            180_000,
+            7 * DAY_US,
+            0,
+        );
+        println!("{report:?}");
+
+        assert_eq!(0, report.steps);
+        assert_eq!(0, report.slews);
+    }
+
+    #[test]
+    fn simulated_large_offset_steps_once() {
+        let mut est = ClockErrorEstimate::new(DriftError(ErrorEstimate {
+            error_ppb: 0,
+            uncertainty_ppb: 10_000,
+        }));
+        let mut rtc = SimRtc {
+            true_us: WALL_T0,
+            wall_fs: i128::from(WALL_T0 - 30_000_000) * 1_000_000_000,
+            crystal_ppb: 8_000,
+            cal_ppb: 0,
+        };
+
+        let report = simulate(
+            &mut est,
+            &mut rtc,
+            &OffsetPolicy::SLEW,
+            300_000,
+            7 * DAY_US,
+            DAY_US,
+        );
+        println!("{report:?}");
+
+        assert_eq!(1, report.steps);
+        assert!(report.max_late_error_us < 250_000);
+        let drift = DriftError::from(est.calibration()).0;
+        assert!((drift.error_ppb - 8_000).abs() < 2_000, "{drift:?}");
+    }
 }
 
 /// Timestamp conversion helper: wraps a timer with metadata showing which corrections have been applied
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum Timestamp {
     /// Raw monotonic time (e.g. crystal output) without any corrections
     RawMono(i64),
@@ -997,8 +1605,17 @@ pub enum Timestamp {
     OffsetAdjusted(i64),
 }
 
+/// The true time at the local timestamp lies in
+/// `[timestamp_server_us, timestamp_server_us + latency_estimate_us]`
 #[derive(Debug, Clone)]
 pub struct NetworkTime {
     pub timestamp_server_us: i64,
     pub latency_estimate_us: u32,
+}
+
+impl NetworkTime {
+    /// Best estimate of the true time: the middle of the latency bound
+    pub fn midpoint_us(&self) -> i64 {
+        self.timestamp_server_us + i64::from(self.latency_estimate_us / 2)
+    }
 }

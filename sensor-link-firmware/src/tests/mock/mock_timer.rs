@@ -12,11 +12,17 @@ pub struct MockTimer {
     state: Arc<Mutex<State>>,
 }
 
+impl Default for MockTimer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MockTimer {
     pub fn new() -> Self {
         let state: Arc<Mutex<State>> = Arc::new(Mutex::new(State {
             // Dummy date: 15 march 2023 17:27:14.567890
-            micros: 1_678_901_234__567_890,
+            micros: 1_678_901_234_567_890,
             error: None,
         }));
         MockTimer { state }
@@ -65,15 +71,15 @@ impl TimestampSource for MockTimer {
 }
 
 impl AdjustableTimestampSource for MockTimer {
-    fn adjust_us(&self, target_time_us: i64, _offset_limit: u32) -> Result<i64, Error> {
-        let before = self.timestamp_us();
-        self.state.lock().unwrap().micros = target_time_us;
+    fn step_us(&self, delta_us: i64) -> Result<(), Error> {
+        self.timestamp_us()?;
+        let mut state = self.state.lock().unwrap();
+        state.micros = state.micros.wrapping_add(delta_us);
+        Ok(())
+    }
 
-        let after = self.timestamp_us();
-        match (before, after) {
-            (Ok(t0), Ok(t1)) => Ok(t1 - t0),
-            (Err(_), Ok(now)) => Ok(now),
-            (_, Err(err)) => Err(err),
-        }
+    fn set_us(&self, time_us: i64) -> Result<(), Error> {
+        self.state.lock().unwrap().micros = time_us;
+        self.timestamp_us().map(|_| ())
     }
 }

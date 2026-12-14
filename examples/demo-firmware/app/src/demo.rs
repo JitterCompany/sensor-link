@@ -1,12 +1,14 @@
 //! Demo firmware for the SL23-modem-tester board.
 //!
-//! Samples the board temperature and the charger's bus voltage, bus current and
-//! system voltage, processes them to the configured data rate and uploads them
+//! Samples the board temperature, the charger's bus voltage, bus current and
+//! system voltage, and an optional SEN6x air quality sensor on the SL23
+//! connector, processes them to the configured data rate and uploads them
 //! over MQTT through the EC21/EC25 modem. Settings, commands, status, events and
 //! firmware updates use the sensor-link protocol. See `examples/README.md`.
 #![no_std]
 #![no_main]
 
+mod air_quality;
 #[macro_use]
 mod channels;
 mod led;
@@ -22,6 +24,7 @@ use core::{fmt::Write, mem::MaybeUninit, panic::PanicInfo};
 use rtic::app;
 
 use crate::{
+    air_quality::AirQuality,
     channels::{
         create_latest_value_channel, Arbiter, ChangeNotification, LatestValueReceiver,
         LatestValueSender,
@@ -408,6 +411,7 @@ mod app {
                 sensors: Sensors {
                     adc: board_adc,
                     charger,
+                    air_quality: AirQuality::new(hw.sl23_i2c),
                 },
                 board_adc,
                 charger,
@@ -934,17 +938,31 @@ mod app {
         }
     }
 
+    #[task(binds=I2C1_EV, priority=8)]
+    fn i2c1_ev(_cx: i2c1_ev::Context) {
+        unsafe {
+            hardware::I2C::isr(hardware::i2c::Bus::I2c1);
+        }
+    }
+
+    #[task(binds=I2C1_ER, priority=8)]
+    fn i2c1_er(_cx: i2c1_er::Context) {
+        unsafe {
+            hardware::I2C::isr(hardware::i2c::Bus::I2c1);
+        }
+    }
+
     #[task(binds=I2C3_EV, priority=8)]
     fn i2c3_ev(_cx: i2c3_ev::Context) {
         unsafe {
-            hardware::I2C::isr();
+            hardware::I2C::isr(hardware::i2c::Bus::I2c3);
         }
     }
 
     #[task(binds=I2C3_ER, priority=8)]
     fn i2c3_er(_cx: i2c3_er::Context) {
         unsafe {
-            hardware::I2C::isr();
+            hardware::I2C::isr(hardware::i2c::Bus::I2c3);
         }
     }
 

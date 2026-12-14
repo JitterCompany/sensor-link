@@ -17,6 +17,7 @@ starting point for a new product.
 ## What it does
 
 - **Measures** four channels at 4 Hz: board temperature, and the charger's VBUS, IBUS and VSYS. Each is filtered and decimated to the configured data rate.
+- **Air quality, optional**: a Sensirion SEN6x on the SL23 connector (I2C1, `IO_13`/`IO_14`) adds up to ten channels: PM1 to PM10, humidity, temperature, VOC and NOx index, CO2 and formaldehyde. It is detected at runtime from its I2C pull-ups, which SL23 puts on the module, for example an SL23-SEN6x breakout. Without it those channels stay empty.
 - **Syncs** on an interval (default 15 min). It also syncs early on an urgent event, a channel status change or a button press. Between syncs the modem is off and data queues in SPI flash.
 - **Settings** come from the server: sync interval (0 = always online, or 3 min ... 4 h) and data rate. The device confirms them by echoing their hash.
 - **Commands**: start, stop, reboot and blink, from db-admin or the RTT console.

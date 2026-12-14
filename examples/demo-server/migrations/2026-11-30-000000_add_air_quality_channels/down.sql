@@ -1,0 +1,11 @@
+ALTER TABLE measurement_data
+    DROP COLUMN pm1,
+    DROP COLUMN pm2_5,
+    DROP COLUMN pm4,
+    DROP COLUMN pm10,
+    DROP COLUMN humidity,
+    DROP COLUMN ambient_temperature,
+    DROP COLUMN voc_index,
+    DROP COLUMN nox_index,
+    DROP COLUMN co2,
+    DROP COLUMN hcho;

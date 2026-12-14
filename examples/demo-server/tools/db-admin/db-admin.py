@@ -141,6 +141,16 @@ MEASUREMENT_CHANNELS = (
     "vbus",
     "ibus",
     "vsys",
+    "pm1",
+    "pm2_5",
+    "pm4",
+    "pm10",
+    "humidity",
+    "ambient_temperature",
+    "voc_index",
+    "nox_index",
+    "co2",
+    "hcho",
 )
 
 # The bucketing below keeps a window under this, so the cap only ever trips on

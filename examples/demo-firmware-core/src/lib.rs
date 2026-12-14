@@ -8,6 +8,7 @@ mod adapters;
 pub mod dsp;
 pub mod logic;
 pub mod meta;
+pub mod sen6x;
 pub mod storage;
 pub mod utils;
 

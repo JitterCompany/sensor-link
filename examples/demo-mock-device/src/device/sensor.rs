@@ -25,7 +25,8 @@ pub struct SignalGenerator {
 
 impl SignalGenerator {
     /// Values in the range a healthy SL23-modem-tester reports on a bench
-    /// supply: 25 C board, 12 V adapter, tens of mA, 6.55 V system rail.
+    /// supply: 25 C board, 12 V adapter, tens of mA, 6.55 V system rail. The
+    /// air quality channels are those of a SEN69C in a clean office.
     pub fn new() -> Self {
         let signal = |offset: f64, amplitude: f64, period_s: f64| {
             Box::new(Offset::new(
@@ -42,12 +43,34 @@ impl SignalGenerator {
             DemoChannel::Vbus => signal(12.0, 0.05, 600.0),
             DemoChannel::Ibus => signal(0.05, 0.02, 300.0),
             DemoChannel::Vsys => signal(6.55, 0.01, 600.0),
+            DemoChannel::Pm1 => signal(4.0, 2.0, 1800.0),
+            DemoChannel::Pm2_5 => signal(6.0, 3.0, 1800.0),
+            DemoChannel::Pm4 => signal(7.0, 3.5, 1800.0),
+            DemoChannel::Pm10 => signal(8.0, 4.0, 1800.0),
+            DemoChannel::Humidity => signal(45.0, 5.0, 7200.0),
+            DemoChannel::AmbientTemperature => signal(21.0, 1.0, 7200.0),
+            DemoChannel::VocIndex => signal(100.0, 30.0, 3600.0),
+            DemoChannel::NoxIndex => signal(1.0, 0.0, 3600.0),
+            DemoChannel::Co2 => signal(700.0, 200.0, 3600.0),
+            DemoChannel::Hcho => signal(15.0, 5.0, 3600.0),
+        });
+        let noise = DemoChannel::ALL.map(|ch| match ch {
+            DemoChannel::BoardTemperature => 0.05,
+            DemoChannel::Vbus => 0.01,
+            DemoChannel::Ibus => 0.002,
+            DemoChannel::Vsys => 0.005,
+            DemoChannel::Pm1 | DemoChannel::Pm2_5 | DemoChannel::Pm4 | DemoChannel::Pm10 => 0.5,
+            DemoChannel::Humidity => 0.1,
+            DemoChannel::AmbientTemperature => 0.02,
+            DemoChannel::VocIndex | DemoChannel::NoxIndex => 0.0,
+            DemoChannel::Co2 => 5.0,
+            DemoChannel::Hcho => 0.5,
         });
 
         Self {
             sample_rate: f64::from(INPUT_FS.value()),
             signals,
-            noise: [0.05, 0.01, 0.002, 0.005],
+            noise,
         }
     }
 

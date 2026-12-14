@@ -10,6 +10,9 @@
 #
 # Usage: scripts/release.sh <version> [suffix]     (suffix defaults to "dev")
 #
+# Optional: DEMO_FEATURES, application features to build with, e.g.
+# DEMO_FEATURES=sl23-i2c-internal-pullups
+#
 # The signing key is $DEMO_SIGNING_KEY, default keys/app-signing-key.pem. It
 # must match the public key the bootloader was built with (DEMO_APP_PUBKEY).
 
@@ -31,7 +34,11 @@ OBJCOPY="$(find "$SYSROOT" -name llvm-objcopy -type f | head -n 1)"
 # The firmware reports these, and the server compares them with the file name
 export BUILD_VERSION="$VERSION"
 export GIT_REV
-cargo build --release -p demo-bootloader -p demo-firmware-app
+FEATURES=()
+if [ -n "${DEMO_FEATURES:-}" ]; then
+    FEATURES=(--features "$(printf 'demo-firmware-app/%s,' ${DEMO_FEATURES//,/ } | sed 's/,$//')")
+fi
+cargo build --release -p demo-bootloader -p demo-firmware-app ${FEATURES[@]+"${FEATURES[@]}"}
 
 OUT="$WORKSPACE/dist"
 TARGET="$WORKSPACE/target/thumbv7em-none-eabihf/release"

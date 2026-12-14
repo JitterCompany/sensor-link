@@ -198,6 +198,16 @@ Measurement samples published by devices on the MQTT data topic; one row per sam
 | `vbus` | `real` | yes | Charger input bus voltage, V; NULL without a measurement |
 | `ibus` | `real` | yes | Charger input bus current, A; NULL without a measurement |
 | `vsys` | `real` | yes | System rail voltage, V; NULL without a measurement |
+| `pm1` | `real` | yes | Mass concentration PM1.0, µg/m³; NULL without a measurement |
+| `pm2_5` | `real` | yes | Mass concentration PM2.5, µg/m³; NULL without a measurement |
+| `pm4` | `real` | yes | Mass concentration PM4.0, µg/m³; NULL without a measurement |
+| `pm10` | `real` | yes | Mass concentration PM10, µg/m³; NULL without a measurement |
+| `humidity` | `real` | yes | Ambient relative humidity, %; NULL without a measurement |
+| `ambient_temperature` | `real` | yes | Ambient temperature at the air quality sensor, degrees Celsius; NULL without a measurement |
+| `voc_index` | `real` | yes | VOC index, 1 to 500; NULL without a measurement |
+| `nox_index` | `real` | yes | NOx index, 1 to 500; NULL without a measurement |
+| `co2` | `real` | yes | CO2, ppm; NULL without a measurement |
+| `hcho` | `real` | yes | Formaldehyde, ppb; NULL without a measurement |
 
 - `PRIMARY KEY (device_id, "time")`
 - Hypertable partitioned on `time`; compressed after 7 days (segmented by `device_id`); retention: none, kept indefinitely

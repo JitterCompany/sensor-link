@@ -74,7 +74,7 @@ impl TopicCodec for DemoTopicCodec {
                 Ok(ParsedMqttIn::Data(ProcessingMessage {
                     datatype,
                     device_id,
-                    data: DemoProcessingIn::Data(data),
+                    data: DemoProcessingIn::Data(Box::new(data)),
                 }))
             }
         }

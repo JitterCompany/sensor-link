@@ -197,13 +197,12 @@ impl Slew {
 }
 
 impl AppliedOffset {
-    /// Offset once the running slew ends as planned
-    fn planned_us(&self) -> i64 {
+    /// Offset once the running slew ends: as planned, or now if it overran
+    fn planned_us(&self, now: DriftCorrectedMono) -> i64 {
         self.settled_us
-            + self
-                .slew
-                .as_ref()
-                .map_or(0, |slew| slew.gained_us(slew.end))
+            + self.slew.as_ref().map_or(0, |slew| {
+                slew.gained_us(DriftCorrectedMono(slew.end.0.max(now.0)))
+            })
     }
 
     fn to_drift_corrected(&self, wall: i64) -> DriftCorrectedMono {
@@ -376,7 +375,7 @@ impl ClockErrorEstimate {
             .copied()
             .unwrap_or(sample);
 
-        let remaining_us = best.offset_us - self.offset.planned_us();
+        let remaining_us = best.offset_us - self.offset.planned_us(now);
         if remaining_us.unsigned_abs() <= u64::from(policy.dead_band_us) {
             return OffsetAction::None;
         }
@@ -1289,6 +1288,30 @@ mod test {
             action
         );
         assert_eq!(200_000, est.drift_estimate().error_ppb);
+    }
+
+    #[test]
+    fn slew_that_overruns_is_seen() {
+        let mut est = ClockErrorEstimate::new(DriftError(ErrorEstimate::zero()));
+        let _ = est.plan_offset(
+            Timestamp::OffsetAdjusted(WALL_T0),
+            &exact_network_time(WALL_T0 + 1_000_000),
+            &OffsetPolicy::SLEW,
+        );
+
+        // finish_slew never comes: a day later the slew has gained 17.28 s instead of 1 s
+        let true_us = WALL_T0 + 1_000_000 + DAY_US;
+        let wall_us = WALL_T0 + DAY_US + 17_280_000;
+        let action = est.plan_offset(
+            Timestamp::OffsetAdjusted(wall_us),
+            &exact_network_time(true_us),
+            &OffsetPolicy::SLEW,
+        );
+        let OffsetAction::Step { delta_us } = action else {
+            panic!("expected a step, got {action:?}");
+        };
+        assert!((delta_us - -16_280_000).abs() <= 5, "{delta_us}");
+        assert_eq!(0, est.drift_estimate().error_ppb);
     }
 
     #[test]

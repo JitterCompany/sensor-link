@@ -5,7 +5,7 @@ use sensor_link_protocol::{
     server::{parse_device_info_v2, parse_device_info_v3, parse_online},
     server_status::ServerStatus,
     sms::{self, format_request, SMSResult},
-    time::Timestamp,
+    time::{TimeRequest, TimeRequestEcho, Timestamp},
     SystemTopic, TopicFromDevice, TopicParseError, TopicParts, TopicToDevice,
 };
 use serde::de::DeserializeOwned;
@@ -196,14 +196,11 @@ async fn mqtt_task<DS, C: TopicCodec>(
     // Start event loop task
     // Note that EventLoop *must* run in a different task than client to avoid deadlocks.
     // See https://rumqtt.bytebeam.io/docs/rumqttc/FAQs#program-is-stuck-forever-on-publish--subscribe
+    let (incoming_tx, incoming_rx) = mpsc::channel(INCOMING_CAPACITY);
     let event_loop_handle = {
-        let in_handler = InHandler::<DS, C> {
-            data_tx,
-            device_tx,
-            db: db.clone(),
-        };
         let eventloop = Arc::new(Mutex::new(eventloop));
         let connect_tx = Arc::new(Mutex::new(connect_tx));
+        let client = client.clone();
         let task_func = mqtt_event_loop_task;
         Handle::new(
             move |shutdown_rx| {
@@ -211,11 +208,26 @@ async fn mqtt_task<DS, C: TopicCodec>(
                     shutdown_rx,
                     connect_tx.clone(),
                     eventloop.clone(),
-                    in_handler.clone(),
+                    incoming_tx.clone(),
+                    client.clone(),
                     hooks.clone(),
                 )
             },
             "sensor_mqtt::client::mqtt_event_loop_task",
+            on_task_panic.clone(),
+        )
+    };
+    let incoming_handle = {
+        let in_handler = InHandler::<DS, C> {
+            data_tx,
+            device_tx,
+            db: db.clone(),
+        };
+        let incoming_rx = Arc::new(Mutex::new(incoming_rx));
+        let task_func = incoming_task;
+        Handle::new(
+            move |shutdown_rx| task_func(shutdown_rx, incoming_rx.clone(), in_handler.clone()),
+            "sensor_mqtt::client::incoming_task",
             on_task_panic,
         )
     };
@@ -292,6 +304,11 @@ async fn mqtt_task<DS, C: TopicCodec>(
     let _ = event_loop_handle
         .shutdown_with_timeout(Duration::from_secs(3))
         .await;
+
+    // after the event loop, so the incoming task sees every message it handed over
+    let _ = incoming_handle
+        .shutdown_with_timeout(Duration::from_secs(3))
+        .await;
 }
 
 async fn publish_server_status(
@@ -355,7 +372,8 @@ async fn mqtt_event_loop_task(
     mut shutdown_rx: Receiver<()>,
     connect_tx: Arc<Mutex<watch::Sender<()>>>,
     eventloop: Arc<Mutex<EventLoop>>,
-    mut incoming_handler: impl IncomingHandler,
+    incoming_tx: mpsc::Sender<Publish>,
+    client: AsyncClient,
     hooks: MqttHooks,
 ) {
     let mut eventloop = eventloop
@@ -408,10 +426,15 @@ async fn mqtt_event_loop_task(
                     }
                     Ok(rumqttc::Event::Incoming(Packet::Publish(publish))) => {
                         error_detected = false;
-                        if let Err(err) = incoming_handler.process(publish)
-                            .await {
-                                tracing::error!(topic = %err.topic, payload_len = %err.payload_len, device_id = %err.device_id, "Failed to process MQTT message: {:?}", err.error)
+                        if is_time_request(&publish) {
+                            count_message(&publish);
+                            let received_at = Utc::now().timestamp_micros();
+                            if let Err(err) = answer_time_request(&client, &publish, received_at) {
+                                log_in_handler_error(&err);
                             }
+                        } else if incoming_tx.send(publish).await.is_err() {
+                            tracing::error!("Incoming message task is gone: dropped MQTT message");
+                        }
                     }
                     Err(err) => {
                         // Upon shutdown, we expect a disconnect error
@@ -448,6 +471,72 @@ async fn mqtt_event_loop_task(
     tracing::info!("Exit MQTT event loop task");
 }
 
+/// Messages the event loop can hand over before it waits for [incoming_task]
+const INCOMING_CAPACITY: usize = 1024;
+
+/// Processes incoming messages in order, off the event loop.
+///
+/// Database writes and a slow device task then hold up only this task, not the
+/// event loop: time requests are still answered and outgoing messages still flow.
+async fn incoming_task(
+    mut shutdown_rx: Receiver<()>,
+    incoming_rx: Arc<Mutex<mpsc::Receiver<Publish>>>,
+    mut handler: impl IncomingHandler,
+) {
+    let mut incoming_rx = incoming_rx
+        .try_lock()
+        .expect("incoming receiver seems to be locked by another task than the incoming task");
+
+    loop {
+        tokio::select! {
+            _ = shutdown_rx.changed() => break,
+            Some(publish) = incoming_rx.recv() => process_logged(&mut handler, publish).await,
+            else => break,
+        }
+    }
+
+    // The broker considers these delivered already
+    while let Ok(publish) = incoming_rx.try_recv() {
+        process_logged(&mut handler, publish).await;
+    }
+    tracing::info!("Exit incoming MQTT message task");
+}
+
+async fn process_logged(handler: &mut impl IncomingHandler, publish: Publish) {
+    if let Err(err) = handler.process(publish).await {
+        log_in_handler_error(&err);
+    }
+}
+
+fn log_in_handler_error(err: &InHandlerError) {
+    tracing::error!(topic = %err.topic, payload_len = %err.payload_len, device_id = %err.device_id, "Failed to process MQTT message: {:?}", err.error)
+}
+
+/// `{prefix}/{uid}/{topic}` -> `topic`
+fn topic_name(publish: &Publish) -> &str {
+    publish
+        .topic
+        .splitn(3, '/')
+        .nth(2)
+        .unwrap_or(&publish.topic)
+}
+
+fn is_time_request(publish: &Publish) -> bool {
+    topic_name(publish) == TopicFromDevice::TimeRequest.topic_name()
+}
+
+fn count_message(publish: &Publish) {
+    metrics::increment_counter(
+        "mqtt",
+        "mqtt_msg",
+        1u64,
+        &[
+            ("topic", topic_name(publish)),
+            ("payload_len", &publish.payload.len().to_string()),
+        ],
+    );
+}
+
 async fn process_mqtt_topic<DS, C: TopicCodec>(
     publish: Publish,
     data_tx: &mpsc::Sender<ProcessingMessage<C::DT, C::P>>,
@@ -463,21 +552,7 @@ where
         publish.payload.len()
     );
 
-    let topic_name = publish
-        .topic // Split and take last part {prefix}/{uid}/{topic}
-        .splitn(3, '/')
-        .nth(2)
-        .unwrap_or(&publish.topic);
-
-    metrics::increment_counter(
-        "mqtt",
-        "mqtt_msg",
-        1u64,
-        &[
-            ("topic", topic_name),
-            ("payload_len", &publish.payload.len().to_string()),
-        ],
-    );
+    count_message(&publish);
 
     let parsed_msg = get_mqtt_message::<C>(&publish)?;
     match parsed_msg {
@@ -554,6 +629,59 @@ where
         }
     }
     Ok(())
+}
+
+/// Reply to a [TimeRequest] right away, for any [TopicCodec].
+///
+/// This runs on the event loop task, so it must not await a publish: see the
+/// rumqttc deadlock FAQ where the event loop is started. QoS 0 because a late
+/// time reply is worse than none: the broker must not queue it for an offline device.
+fn answer_time_request(
+    client: &AsyncClient,
+    publish: &Publish,
+    received_at: i64,
+) -> Result<(), InHandlerError> {
+    let device_id = publish.topic.split('/').nth(1).unwrap_or_default();
+    let error = |error: String| InHandlerError {
+        error,
+        device_id: device_id.to_string(),
+        topic: publish.topic.clone(),
+        payload_len: publish.payload.len(),
+    };
+
+    let (topic, payload) = time_reply(
+        device_id,
+        &publish.payload,
+        received_at,
+        Utc::now().timestamp_micros(),
+    )
+    .map_err(error)?;
+    client
+        .try_publish(topic, QoS::AtMostOnce, false, payload)
+        .map_err(|err| error(format!("Publish Time: {err}")))
+}
+
+/// Topic and payload answering the [TimeRequest] in `request_payload`
+fn time_reply(
+    device_id: &str,
+    request_payload: &[u8],
+    received_at: i64,
+    now: i64,
+) -> Result<(String, String), String> {
+    let request: TimeRequest = serde_json::from_slice(request_payload)
+        .map_err(|err| format!("Parse TimeRequest: {err}"))?;
+    let topic = TopicToDevice::Time
+        .to_topic_string(device_id)
+        .map_err(|err| format!("Encode topic: {err:?}"))?;
+    let reply = Timestamp {
+        time: now,
+        request: Some(TimeRequestEcho {
+            origin: request.origin,
+            rx: received_at,
+        }),
+    };
+    let payload = serde_json::to_string(&reply).map_err(|err| format!("Serialize Time: {err}"))?;
+    Ok((sensor_link_protocol::to_string(topic), payload))
 }
 
 fn get_mqtt_message<C: TopicCodec>(
@@ -759,9 +887,7 @@ where
                 Ok((sensor_link_protocol::to_string(topic), payload))
             }
             DeviceControlOut::Time => {
-                let payload = Timestamp {
-                    time: Utc::now().timestamp_micros(),
-                };
+                let payload = Timestamp::unrequested(Utc::now().timestamp_micros());
                 let payload = serde_json::to_string(&payload)
                     .map_err(|err| format!("Serialize Time: {err}"))?;
                 let topic = TopicToDevice::Time
@@ -775,5 +901,45 @@ where
                 Ok((SystemTopic::SMSRequest.as_str().to_string(), payload))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_reply_echoes_request() {
+        let (topic, payload) = time_reply("dev-1", br#"{"origin":123456}"#, 1_000, 1_250).unwrap();
+        assert_eq!(topic, "t/dev-1/time");
+
+        let reply: Timestamp = serde_json::from_str(&payload).unwrap();
+        assert_eq!(reply.time, 1_250);
+        assert_eq!(
+            reply.request,
+            Some(TimeRequestEcho {
+                origin: 123456,
+                rx: 1_000
+            })
+        );
+    }
+
+    #[test]
+    fn time_reply_rejects_garbage() {
+        assert!(time_reply("dev-1", b"{}", 0, 0).is_err());
+        assert!(time_reply("dev-1", b"not json", 0, 0).is_err());
+    }
+
+    #[test]
+    fn time_request_detected_by_topic() {
+        let topic = TopicFromDevice::TimeRequest
+            .to_topic_string("dev-1")
+            .unwrap();
+        let publish = Publish::new(topic.as_str(), QoS::AtMostOnce, "{}");
+        assert!(is_time_request(&publish));
+
+        let status = TopicFromDevice::Status.to_topic_string("dev-1").unwrap();
+        let publish = Publish::new(status.as_str(), QoS::AtMostOnce, "{}");
+        assert!(!is_time_request(&publish));
     }
 }

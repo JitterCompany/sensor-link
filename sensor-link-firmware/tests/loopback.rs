@@ -11,7 +11,8 @@ use sensor_link_firmware::{
     mqtt::{self, FileError, MqttClient, Will},
 };
 use sensor_link_protocol::{
-    cmd, time, Error, Milliseconds, TopicPayloadSerialize, TopicString, MAX_FILE_CHUNK_LEN,
+    cmd, parse_json_payload, time, Error, Milliseconds, TopicPayloadSerialize, TopicString,
+    MAX_FILE_CHUNK_LEN,
 };
 
 // ── MockMQTT ────────────────────────────────────────────────────────────────
@@ -137,13 +138,15 @@ async fn receive_command() {
     }
 }
 
-/// Receiving a Time message yields ClientEvent::TimestampReceived with the correct value.
+/// An unrequested Time message (older servers) yields ClientEvent::TimestampReceived
+/// with the server time and the fallback latency bound.
 #[tokio::test]
 async fn receive_time_sync() {
     simple_logger::init().ok();
 
-    let ts = time::Timestamp { time: 99_000_000 };
-    let payload = ts.serialize_topic_payload().unwrap();
+    let payload = time::Timestamp::unrequested(99_000_000)
+        .serialize_topic_payload()
+        .unwrap();
 
     let mut mqtt = MockMQTT::new();
     mqtt.push_message("t/mock/time", &payload);
@@ -153,9 +156,50 @@ async fn receive_time_sync() {
     let event = client.handle_response().await.unwrap();
 
     match event {
-        ClientEvent::TimestampReceived(t) => assert_eq!(t, 99_000_000),
+        ClientEvent::TimestampReceived { network_time, .. } => {
+            assert_eq!(network_time.timestamp_server_us, 99_000_000);
+            assert_eq!(network_time.latency_estimate_us, 2_000_000);
+        }
         _ => panic!("unexpected event: {event:?}"),
     }
+}
+
+/// A reply to our own time request is bounded by the measured round trip.
+#[tokio::test]
+async fn time_request_reply() {
+    simple_logger::init().ok();
+
+    let mut mqtt = MockMQTT::new();
+    let mut client = make_client(&mut mqtt);
+    client.send_time_request().await.unwrap();
+
+    let (topic, payload) = client.driver.sent.pop_front().expect("expected time_req");
+    assert_eq!(topic, "f/mock/time_req");
+    let request: time::TimeRequest = parse_json_payload(&payload).unwrap();
+
+    let reply = time::Timestamp {
+        time: 99_000_000,
+        request: Some(time::TimeRequestEcho {
+            origin: request.origin,
+            rx: 98_999_000,
+        }),
+    };
+    let reply = reply.serialize_topic_payload().unwrap();
+    client.driver.push_message("t/mock/time", &reply);
+    client.driver.push_message("t/mock/time", &reply);
+
+    client.await_response(10).await.unwrap();
+    match client.handle_response().await.unwrap() {
+        ClientEvent::TimestampReceived { network_time, .. } => {
+            assert_eq!(network_time.timestamp_server_us, 99_000_000);
+            assert!(network_time.latency_estimate_us < 2_000_000);
+        }
+        event => panic!("unexpected event: {event:?}"),
+    }
+
+    // A duplicate reply is not paired twice
+    client.await_response(10).await.unwrap();
+    assert!(client.handle_response().await.is_none());
 }
 
 /// An unknown / unparseable topic is silently ignored (returns None).

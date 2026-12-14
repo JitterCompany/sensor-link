@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 /// Server time, sent on the `time` topic.
 ///
-/// The server sends one unrequested after every device status, and one in reply
-/// to every [TimeRequest]. Only a reply carries `request`.
+/// The server sends one in reply to every [TimeRequest], and one unrequested after
+/// every device status for older firmware. Only a reply carries `request`.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "lowercase")]
 pub struct Timestamp {

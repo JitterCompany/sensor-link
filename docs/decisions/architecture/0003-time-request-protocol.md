@@ -29,35 +29,32 @@ sequenceDiagram
     participant P as Server incoming task
 
     D->>B: f/{uid}/status
-    Note over D: status_sent
-    D->>B: f/{uid}/time_req {"origin": t1}
-    Note over D: t1 = monotonic us
-
     B->>L: status
     L->>P: queue (database, device task)
+    P-->>B: t/{uid}/time {"time": t} (after the database write)
+    B-->>D: time (unrequested)
+    Note over D: ignored
+
+    D->>B: f/{uid}/time_req {"origin": t1}
+    Note over D: t1 = monotonic us
     B->>L: time_req
     Note over L: t2 = rx, t3 = time
     L-->>B: t/{uid}/time {"time": t3, "request": {"origin": t1, "rx": t2}} (QoS 0)
     B-->>D: time (reply)
     Note over D: t4 = monotonic us<br/>bound = (t4 - t1) - (t3 - t2)
-
-    P-->>B: t/{uid}/time {"time": t} (after the database write)
-    B-->>D: time (unrequested)
-    Note over D: ignored, request answered
 ```
 
 ### Device
-- With every status it also publishes `f/{uid}/time_req` with `origin`, its monotonic clock
+- After every status it publishes `f/{uid}/time_req` with `origin`, its monotonic clock
   in µs. A wall-clock step cannot then corrupt the round trip.
 - The latency bound of a reply is `(t4 − t1) − (t3 − t2)`: the round trip minus the time the
   server held the request. The true time at `t4` lies in `[time, time + bound]`, as
   `NetworkTime` already defines it. So the drift estimator needs no change.
 - A reply whose `origin` does not match the outstanding request is ignored. This also drops
   stale time messages left from an earlier session.
-- An unrequested `time` message is paired with the last status: the time since that status is
-  the bound. Once the server has answered a request on this connection, an unrequested message
-  is ignored while the request sent with the same status has been answered. If the reply was
-  lost, the unrequested message is still used.
+- An unrequested `time` message is ignored. Nothing bounds how long it took: the server sends
+  it after a database write, and the broker may hold one from before a reconnect. If a reply
+  is lost, the device skips that sample and syncs again after the next status.
 
 ### Server
 - The MQTT event loop answers `time_req` itself, before any `TopicCodec`. Every manufacturer
@@ -73,7 +70,7 @@ sequenceDiagram
 
 | Firmware | Server | Result |
 |---|---|---|
-| new | old | The server drops `time_req`. The device pairs the unrequested message with its status. |
+| new | old | The server drops `time_req` and the device ignores the unrequested message: no time sync. Not supported. |
 | new | new | The echoed reply sets the bound. The unrequested message is ignored. |
 | old | new | Unchanged. Older firmware ignores the unknown `request` field. |
 
@@ -89,5 +86,7 @@ format.
 - Load mostly delays the request leg, so the middle of `[time, time + bound]` can be late.
   An offset estimator should prefer the sample with the smallest bound.
 - One extra message per status in each direction.
+- New firmware needs a new server for time sync. Deploy the server first. An old server also
+  logs a topic parse error for every `time_req`.
 - When the incoming queue (1024 messages) is full, the event loop waits for it as before.
   Time replies then wait as well.

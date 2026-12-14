@@ -56,20 +56,14 @@ enum State {
 
 pub type UIDString = String<{ sensor_link_protocol::MAX_UID_LEN }>;
 
-/// Latency bound for a `time` message that cannot be paired with anything this client sent
-const UNPAIRED_LATENCY_BOUND_US: u32 = 2_000_000;
-
-/// Pairs `time` messages with what this client sent, to bound how long they took to arrive.
+/// Pairs `time` replies with the [time::TimeRequest] this client sent, to bound how long
+/// they took to arrive.
 ///
-/// A reply to a [time::TimeRequest] gives the tightest bound. Older servers only send
-/// time after a status, so then the time since the last status is the bound.
+/// The server also sends an unrequested `time` after every status, for older firmware.
+/// It cannot be paired, so it is ignored.
 #[derive(Default)]
 struct TimeSync {
     request_sent: Option<MonotonicInstant>,
-    status_sent: Option<MonotonicInstant>,
-
-    /// The server answered a [time::TimeRequest] on this connection
-    server_answers_requests: bool,
 }
 
 impl TimeSync {
@@ -80,33 +74,15 @@ impl TimeSync {
         time::TimeRequest { origin }
     }
 
-    fn status_sent(&mut self) {
-        self.status_sent = Some(monotonic_time::now());
-    }
-
     /// Upper bound on how long `timestamp` took from the server to here.
     ///
-    /// `None` means the message must be ignored: a reply to a request this client
-    /// did not send (or no longer waits for), or an unrequested message while the
-    /// request sent with the same status has been answered already.
+    /// `None` means the message must be ignored: it is unrequested, or it answers a
+    /// request this client did not send or no longer waits for.
     fn latency_bound_us(&mut self, timestamp: &time::Timestamp) -> Option<u32> {
-        let Some(echo) = &timestamp.request else {
-            // A busy server may drop its reply: then this is the only sync for this status
-            if self.server_answers_requests && self.request_sent.is_none() {
-                return None;
-            }
-            return Some(
-                self.status_sent
-                    .take()
-                    .map(|sent| saturate_u32(sent.elapsed_us()))
-                    .unwrap_or(UNPAIRED_LATENCY_BOUND_US),
-            );
-        };
-
+        let echo = timestamp.request.as_ref()?;
         let sent = self
             .request_sent
             .take_if(|sent| sent.micros_since_init() as i64 == echo.origin)?;
-        self.server_answers_requests = true;
         Some(one_way_bound_us(
             sent.elapsed_us(),
             timestamp.time.saturating_sub(echo.rx),
@@ -544,7 +520,6 @@ impl<M: MqttClient, S: NetworkStatus> NetworkClient for crate::logic::client::Cl
             .serialize_topic_payload()
             .map_err(|_| Error::Serialize)?;
         self.driver.publish(topic, &s).await?;
-        self.time_sync.status_sent();
 
         // The status went out, so report success either way: a broken
         // connection shows up on the next operation.
@@ -589,7 +564,6 @@ mod tests {
 
         let bound = sync.latency_bound_us(&reply(request.origin, 0, 0));
         assert!(bound.is_some_and(|us| us < 1_000_000));
-        assert!(sync.server_answers_requests);
 
         // Each request is answered once
         assert_eq!(sync.latency_bound_us(&reply(request.origin, 0, 0)), None);
@@ -604,7 +578,6 @@ mod tests {
             sync.latency_bound_us(&reply(request.origin + 1, 0, 0)),
             None
         );
-        assert!(!sync.server_answers_requests);
 
         // The real reply still pairs
         assert!(sync
@@ -613,54 +586,16 @@ mod tests {
     }
 
     #[test]
-    fn unrequested_pairs_with_status() {
+    fn unrequested_ignored() {
         let mut sync = TimeSync::default();
         let unrequested = time::Timestamp::unrequested(0);
-        assert_eq!(
-            sync.latency_bound_us(&unrequested),
-            Some(UNPAIRED_LATENCY_BOUND_US)
-        );
+        assert_eq!(sync.latency_bound_us(&unrequested), None);
 
-        sync.status_sent();
-        assert!(sync
-            .latency_bound_us(&unrequested)
-            .is_some_and(|us| us < UNPAIRED_LATENCY_BOUND_US));
-
-        // One pairing per status
-        assert_eq!(
-            sync.latency_bound_us(&unrequested),
-            Some(UNPAIRED_LATENCY_BOUND_US)
-        );
-    }
-
-    #[test]
-    fn unrequested_used_while_request_unanswered() {
-        let mut sync = TimeSync::default();
+        // It does not take the place of the reply
         let request = sync.request();
+        assert_eq!(sync.latency_bound_us(&unrequested), None);
         assert!(sync
             .latency_bound_us(&reply(request.origin, 0, 0))
             .is_some());
-
-        // Next status: its request reply was dropped, only the unrequested message arrives
-        sync.status_sent();
-        sync.request();
-        assert!(sync
-            .latency_bound_us(&time::Timestamp::unrequested(0))
-            .is_some_and(|us| us < UNPAIRED_LATENCY_BOUND_US));
-    }
-
-    #[test]
-    fn unrequested_ignored_once_server_answers_requests() {
-        let mut sync = TimeSync::default();
-        sync.status_sent();
-        let request = sync.request();
-        assert!(sync
-            .latency_bound_us(&reply(request.origin, 0, 0))
-            .is_some());
-
-        assert_eq!(
-            sync.latency_bound_us(&time::Timestamp::unrequested(0)),
-            None
-        );
     }
 }

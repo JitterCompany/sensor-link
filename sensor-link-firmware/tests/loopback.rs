@@ -138,10 +138,9 @@ async fn receive_command() {
     }
 }
 
-/// An unrequested Time message (older servers) yields ClientEvent::TimestampReceived
-/// with the server time and the fallback latency bound.
+/// An unrequested Time message has no round trip to bound it, so it is ignored.
 #[tokio::test]
-async fn receive_time_sync() {
+async fn unrequested_time_ignored() {
     simple_logger::init().ok();
 
     let payload = time::Timestamp::unrequested(99_000_000)
@@ -153,15 +152,7 @@ async fn receive_time_sync() {
 
     let mut client = make_client(&mut mqtt);
     client.await_response(10).await.unwrap();
-    let event = client.handle_response().await.unwrap();
-
-    match event {
-        ClientEvent::TimestampReceived { network_time, .. } => {
-            assert_eq!(network_time.timestamp_server_us, 99_000_000);
-            assert_eq!(network_time.latency_estimate_us, 2_000_000);
-        }
-        _ => panic!("unexpected event: {event:?}"),
-    }
+    assert!(client.handle_response().await.is_none());
 }
 
 /// A reply to our own time request is bounded by the measured round trip.

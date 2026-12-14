@@ -6,6 +6,7 @@
     ./scripts/changelog-collect.py --check             # exit 1 if any fragment is waiting
 
 Run it in the PR that prepares a release, before `## Unreleased` becomes `## <version>`.
+The unreleased section is the first `##` heading with "unreleased" in it, in any form.
 A bullet under a `###` heading in the fragment goes under the same heading in the changelog.
 A heading the section does not have yet is added, in Keep a Changelog order where it knows
 the name. Bullets before any heading go before the section's first `###`. The fragments are
@@ -19,7 +20,7 @@ import sys
 from pathlib import Path
 
 ORDER = ["added", "changed", "deprecated", "removed", "fixed", "security"]
-UNRELEASED = re.compile(r"^## \[?unreleased\]?\s*$", re.IGNORECASE)
+UNRELEASED = re.compile(r"^## .*unreleased", re.IGNORECASE)
 SKIP_DIRS = {".git", "target", "node_modules", ".venv"}
 
 

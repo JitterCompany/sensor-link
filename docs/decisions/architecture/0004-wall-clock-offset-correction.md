@@ -93,7 +93,7 @@ decides.
 After `set_us` on a running estimator, the kept offset samples and the applied offset still
 refer to the old wall time. The next `plan_offset` can then step by the size of that jump.
 This only happens when the clock loses its time while the firmware runs. The estimator needs
-a way to be told that the clock was set.
+a way to be told that the clock was set: #94.
 
 ## Alternatives Considered
 

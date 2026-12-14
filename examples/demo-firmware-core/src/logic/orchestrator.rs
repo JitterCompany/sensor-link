@@ -132,8 +132,8 @@ pub enum Action {
     StartMeasuring(Settings),
     StopMeasuring,
     ApplySettings(Settings),
-    /// Drive the fan output: at boot from the stored settings, then on every
-    /// settings update
+    /// Drive the fan output. Only emitted when it changes: at boot from the
+    /// stored settings, on a settings update, or from the RTT console
     SetFan(FanMode),
     ScheduleTimer(ScheduleChanges),
     FeedWatchdog,
@@ -165,6 +165,8 @@ where
 
     startstop_reason: &'static str,
     measuring_active: bool,
+    /// What the fan output was last driven to; the pin starts off
+    fan: FanMode,
 }
 
 impl<App, Rx, Tx, ToNetwork, ToDispatch, ToUI>
@@ -204,6 +206,7 @@ where
             in_state_since: monotonic_time::now(),
             startstop_reason: "auto",
             measuring_active: false,
+            fan: FanMode::Off,
         }
     }
 
@@ -335,6 +338,16 @@ where
                 )))
                 .await;
         }
+    }
+
+    /// Drive the fan, and report a change with an event
+    async fn set_fan(&mut self, mode: FanMode, actions: &mut ActionVec) {
+        if mode == self.fan {
+            return;
+        }
+        self.fan = mode;
+        actions.push(Action::SetFan(mode)).ok();
+        self.send_event(Event::Fan(mode)).await.ok();
     }
 
     async fn send_event(&mut self, ev: Event) -> Result<(), ()> {
@@ -652,9 +665,7 @@ where
                     .await
                     .ok();
             }
-            signal::Status::Fan(mode) => {
-                actions.push(Action::SetFan(mode)).ok();
-            }
+            signal::Status::Fan(mode) => self.set_fan(mode, actions).await,
             signal::Status::UrgentEvent => {
                 log::info!(target: "Orch", "Urgent event");
                 if !self.network_is_connected() {
@@ -748,7 +759,7 @@ where
                     log::trace!(target: "Orch", "Settings read");
                     let network_action = self.process_new_settings(settings);
                     self.send_network_action(network_action).await.ok();
-                    actions.push(Action::SetFan(self.settings.fan)).ok();
+                    self.set_fan(self.settings.fan, actions).await;
                 } else {
                     log::warn!(target: "Orch", "Failed to read settings");
                 }
@@ -1065,7 +1076,7 @@ where
                 actions
                     .push(Action::ApplySettings(self.settings.clone()))
                     .ok();
-                actions.push(Action::SetFan(self.settings.fan)).ok();
+                self.set_fan(self.settings.fan, actions).await;
 
                 self.determine_state().await
             }
@@ -1378,13 +1389,19 @@ mod tests {
     }
 
     fn init_in_state(state: AppState) -> TestOrch {
+        let (orch, to_dispatch_rx) = init_with_events(state);
+        // Leak so the channels stay open for the lifetime of the test.
+        Box::leak(Box::new(to_dispatch_rx));
+        orch
+    }
+
+    /// As [init_in_state], keeping the receiving end of the dispatched events
+    fn init_with_events(state: AppState) -> (TestOrch, Receiver<Event>) {
         init_time();
 
         let (signal_tx, signal_rx) = make_channel::<Signal>(10);
         let network_action_notifier = make_network_action_notifier();
         let (to_dispatch_tx, to_dispatch_rx) = make_channel::<Event>(10);
-        // Leak so the channels stay open for the lifetime of the test.
-        Box::leak(Box::new(to_dispatch_rx));
         let (to_ui_tx, _to_ui_rx) = make_latest_value_channel::<AppState>(AppState::Boot);
 
         let behavior = DemoBehavior::new(FileStore::new(make_db()));
@@ -1404,7 +1421,16 @@ mod tests {
                 should_start_at: 0,
             };
         }
-        orch
+        (orch, to_dispatch_rx)
+    }
+
+    fn fan_events(events: &mut Receiver<Event>) -> Vec<FanMode> {
+        core::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                Event::Fan(mode) => Some(mode),
+                _ => None,
+            })
+            .collect()
     }
 
     fn schedule_from_actions(actions: &[Action]) -> Option<ScheduleChanges> {
@@ -1942,10 +1968,10 @@ mod tests {
         assert_eq!(orch.status.settings_hash, 1);
     }
 
-    /// The fan follows each settings update.
+    /// The fan follows each settings update, and each change sends an event.
     #[tokio::test]
     async fn test_orchestrator_settings_switch_fan() {
-        let mut orch = init_in_state(AppState::Active);
+        let (mut orch, mut events) = init_with_events(AppState::Active);
 
         let mut settings = proto_settings(0, 1);
         settings.fan = FanMode::On;
@@ -1954,12 +1980,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fan_action(&orch.run().await), Some(FanMode::On));
+        assert_eq!(fan_events(&mut events), [FanMode::On]);
 
         orch.signal_sender()
             .send(Signal::Settings(proto_settings(0, 2)))
             .await
             .unwrap();
         assert_eq!(fan_action(&orch.run().await), Some(FanMode::Off));
+        assert_eq!(fan_events(&mut events), [FanMode::Off]);
+    }
+
+    /// Settings that leave the fan as it is neither drive it nor send an event.
+    #[tokio::test]
+    async fn test_orchestrator_unchanged_fan_is_quiet() {
+        let (mut orch, mut events) = init_with_events(AppState::Active);
+
+        orch.signal_sender()
+            .send(Signal::Settings(proto_settings(1800, 1)))
+            .await
+            .unwrap();
+        assert_eq!(fan_action(&orch.run().await), None);
+        assert!(fan_events(&mut events).is_empty());
     }
 
     /// The RTT console switches the fan without touching the settings.

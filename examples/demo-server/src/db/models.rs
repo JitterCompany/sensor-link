@@ -680,7 +680,10 @@ mod device_online_event_tests {
 
 #[cfg(test)]
 mod device_event_tests {
-    use demo_protocol::event::{CommonEvent, Event};
+    use demo_protocol::{
+        event::{CommonEvent, Event},
+        settings::FanMode,
+    };
 
     use super::*;
 
@@ -699,6 +702,13 @@ mod device_event_tests {
         assert_eq!(row.message, None);
         assert_eq!(row.device_id, "DEMO-0002");
         assert_eq!(row.time.timestamp_millis(), 1_727_000_000_000);
+    }
+
+    #[test]
+    fn fan_event_stores_the_mode_as_message() {
+        let row = row(Event::Fan(FanMode::On));
+        assert_eq!(row.event, "fan");
+        assert_eq!(row.message.as_deref(), Some("on"));
     }
 
     #[test]

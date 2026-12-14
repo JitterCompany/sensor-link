@@ -5,7 +5,7 @@ use sensor_link_protocol::{event::CellInfo, Error, Milliseconds, Topic};
 use serde::Serialize;
 
 use crate::{
-    drivers::time::{self, timestamp_or_default_us},
+    drivers::time::timestamp_or_default_us,
     logic::{
         client::ClientEvent,
         dispatch::confirmable::Confirmable,
@@ -509,16 +509,13 @@ impl TryFrom<ClientEvent> for Signal {
                 return Err(ReadOutcome::Continue);
             }
             ClientEvent::CommandReceived(cmd) => Signal::Command(cmd, CmdSource::Network),
-            ClientEvent::TimestampReceived(t_network) => {
-                let t_local = time::timestamp_or_default_us();
-                Signal::NetworkTime(
-                    time_adjust::Timestamp::OffsetAdjusted(t_local),
-                    time_adjust::NetworkTime {
-                        timestamp_server_us: t_network,
-                        latency_estimate_us: 2_000_000, // assuming <= 2 seconds. TODO #427: better estimate? maybe based on dt from published status?
-                    },
-                )
-            }
+            ClientEvent::TimestampReceived {
+                t_local,
+                network_time,
+            } => Signal::NetworkTime(
+                time_adjust::Timestamp::OffsetAdjusted(t_local),
+                network_time,
+            ),
             ClientEvent::FWChunkReceived(chunk) => Signal::FirmwareChunk(chunk),
             ClientEvent::FirmwareUpdateAnnounced => Signal::FirmwareUpdateAnnounced,
             ClientEvent::FWDownloadComplete => Signal::FirmwareUpdateComplete,

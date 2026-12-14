@@ -99,6 +99,10 @@ pub enum TopicFromDevice {
     BenchmarkData,
 
     ChargerStatus,
+
+    /// Ask the server for a [time::Timestamp] reply.
+    /// New variants go last: the variant index is part of the postcard wire format.
+    TimeRequest,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, strum::EnumIter)]
@@ -126,6 +130,7 @@ impl TopicFromDevice {
             TopicFromDevice::ChargerStatus => "charger_status",
             TopicFromDevice::BenchmarkEvent => "benchmark_event",
             TopicFromDevice::BenchmarkData => "benchmark_data",
+            TopicFromDevice::TimeRequest => "time_req",
         }
     }
 
@@ -291,6 +296,7 @@ pub fn parse_topic_from_device(
         "info_v2" => TopicFromDevice::DeviceInfoV2,
         "info_v3" => TopicFromDevice::DeviceInfoV3,
         "fw_update/status" => TopicFromDevice::FWStatus,
+        "time_req" => TopicFromDevice::TimeRequest,
         _ => return Err(TopicParseError::NoMatch),
     };
 

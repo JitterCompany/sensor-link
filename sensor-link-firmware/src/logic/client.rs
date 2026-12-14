@@ -5,12 +5,15 @@ use heapless::String;
 use serde::Serialize;
 
 use crate::{
+    drivers::time::timestamp_or_default_us,
     logic::{
         network::{FirmwareDownloadStart, NetworkClient, ReadOutcome},
         signal::Signal,
+        time_adjust::NetworkTime,
         NetworkStatus, SendChannel,
     },
     meta::DeviceMetaDataProvider,
+    monotonic_time::{self, MonotonicInstant},
     mqtt::{Event, FileError, Message, MqttClient, Will},
     serialize::{internal::Internal, Sendable},
 };
@@ -33,7 +36,11 @@ use sensor_link_protocol::{
 #[derive(Debug)]
 pub enum ClientEvent {
     CommandReceived(cmd::Cmd),
-    TimestampReceived(i64),
+    TimestampReceived {
+        /// Local wall-clock time when the reply arrived
+        t_local: i64,
+        network_time: NetworkTime,
+    },
     FWChunkReceived(fwupdate::FWChunk),
     FWDownloadComplete,
     FWDownloadFailed,
@@ -49,6 +56,52 @@ enum State {
 
 pub type UIDString = String<{ sensor_link_protocol::MAX_UID_LEN }>;
 
+/// Pairs `time` replies with the [time::TimeRequest] this client sent, to bound how long
+/// they took to arrive.
+///
+/// The server also sends an unrequested `time` after every status, for older firmware.
+/// It cannot be paired, so it is ignored.
+#[derive(Default)]
+struct TimeSync {
+    request_sent: Option<MonotonicInstant>,
+}
+
+impl TimeSync {
+    fn request(&mut self) -> time::TimeRequest {
+        let now = monotonic_time::now();
+        let origin = now.micros_since_init() as i64;
+        self.request_sent = Some(now);
+        time::TimeRequest { origin }
+    }
+
+    /// Upper bound on how long `timestamp` took from the server to here.
+    ///
+    /// `None` means the message must be ignored: it is unrequested, or it answers a
+    /// request this client did not send or no longer waits for.
+    fn latency_bound_us(&mut self, timestamp: &time::Timestamp) -> Option<u32> {
+        let echo = timestamp.request.as_ref()?;
+        let sent = self
+            .request_sent
+            .take_if(|sent| sent.micros_since_init() as i64 == echo.origin)?;
+        Some(one_way_bound_us(
+            sent.elapsed_us(),
+            timestamp.time.saturating_sub(echo.rx),
+        ))
+    }
+}
+
+/// Upper bound on the server-to-device leg of a round trip, given how long the server held the request.
+///
+/// A negative hold can only come from a server clock step: it is taken as zero.
+fn one_way_bound_us(round_trip_us: u64, server_hold_us: i64) -> u32 {
+    let hold_us = u64::try_from(server_hold_us).unwrap_or(0);
+    saturate_u32(round_trip_us.saturating_sub(hold_us))
+}
+
+fn saturate_u32(value: u64) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
+}
+
 /// Generic protocol client for sensor devices.
 ///
 /// `S` is the device-status payload this client publishes on the `status` topic
@@ -61,6 +114,7 @@ pub struct Client<M: MqttClient, S> {
     state: State,
     update_url: Option<FWUpdateURL>,
     update_seq_num: u16,
+    time_sync: TimeSync,
     _status: core::marker::PhantomData<fn() -> S>,
 }
 
@@ -72,6 +126,7 @@ impl<M: MqttClient, S> Client<M, S> {
             state: State::Normal,
             update_url: None,
             update_seq_num: 0,
+            time_sync: TimeSync::default(),
             _status: core::marker::PhantomData,
         }
     }
@@ -110,6 +165,7 @@ impl<M: MqttClient, S> Client<M, S> {
         };
 
         self.driver.connect(&self.uid, will).await?;
+        self.time_sync = TimeSync::default();
         let _ = self.subscribe_server_status().await;
 
         self.subscribe_commands().await?;
@@ -264,8 +320,20 @@ impl<M: MqttClient, S> Client<M, S> {
         match topic {
             TopicToDevice::Command => parse_json_payload::<cmd::CommandPayload>(payload)
                 .map(|c| ClientEvent::CommandReceived(c.cmd)),
-            TopicToDevice::Time => parse_json_payload::<time::Timestamp>(payload)
-                .map(|t| ClientEvent::TimestampReceived(t.time)),
+            TopicToDevice::Time => {
+                let timestamp = parse_json_payload::<time::Timestamp>(payload)?;
+                let Some(latency_estimate_us) = self.time_sync.latency_bound_us(&timestamp) else {
+                    log::debug!("Ignored time message: {:?}", timestamp.request);
+                    return None;
+                };
+                Some(ClientEvent::TimestampReceived {
+                    t_local: timestamp_or_default_us(),
+                    network_time: NetworkTime {
+                        timestamp_server_us: timestamp.time,
+                        latency_estimate_us,
+                    },
+                })
+            }
             TopicToDevice::FWUpdateAnnounce => {
                 if let Some(announcement) = parse_json_payload::<fwupdate::FWAnnounce>(payload) {
                     self.update_url = Some(announcement.url);
@@ -275,6 +343,17 @@ impl<M: MqttClient, S> Client<M, S> {
                 }
             }
         }
+    }
+
+    /// Ask the server for its time. The reply arrives as [ClientEvent::TimestampReceived].
+    pub async fn send_time_request(&mut self) -> Result<(), Error<M::ClientError>> {
+        let s = self
+            .time_sync
+            .request()
+            .serialize_topic_payload()
+            .map_err(|_| Error::Serialize)?;
+        let topic = self.topic_name_pub(TopicFromDevice::TimeRequest)?;
+        self.driver.publish(topic, &s).await
     }
 
     pub async fn send_online(&mut self, since: Milliseconds) -> Result<(), Error<M::ClientError>> {
@@ -440,10 +519,83 @@ impl<M: MqttClient, S: NetworkStatus> NetworkClient for crate::logic::client::Cl
         let s = status
             .serialize_topic_payload()
             .map_err(|_| Error::Serialize)?;
-        self.driver.publish(topic, &s).await
+        self.driver.publish(topic, &s).await?;
+
+        // The status went out, so report success either way: a broken
+        // connection shows up on the next operation.
+        if let Err(err) = self.send_time_request().await {
+            log::warn!("Failed to send time request: {err:?}");
+        }
+        Ok(())
     }
 
     async fn cell_info(&mut self) -> Option<CellInfo> {
         self.driver.cell_info().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_way_bound_excludes_server_hold() {
+        assert_eq!(one_way_bound_us(300_000, 40_000), 260_000);
+    }
+
+    #[test]
+    fn one_way_bound_never_negative() {
+        assert_eq!(one_way_bound_us(10_000, 50_000), 0);
+        assert_eq!(one_way_bound_us(10_000, -5), 10_000);
+        assert_eq!(one_way_bound_us(u64::MAX, 0), u32::MAX);
+    }
+
+    fn reply(origin: i64, rx: i64, time: i64) -> time::Timestamp {
+        time::Timestamp {
+            time,
+            request: Some(time::TimeRequestEcho { origin, rx }),
+        }
+    }
+
+    #[test]
+    fn reply_pairs_with_request() {
+        let mut sync = TimeSync::default();
+        let request = sync.request();
+
+        let bound = sync.latency_bound_us(&reply(request.origin, 0, 0));
+        assert!(bound.is_some_and(|us| us < 1_000_000));
+
+        // Each request is answered once
+        assert_eq!(sync.latency_bound_us(&reply(request.origin, 0, 0)), None);
+    }
+
+    #[test]
+    fn reply_to_unknown_request_ignored() {
+        let mut sync = TimeSync::default();
+        let request = sync.request();
+
+        assert_eq!(
+            sync.latency_bound_us(&reply(request.origin + 1, 0, 0)),
+            None
+        );
+
+        // The real reply still pairs
+        assert!(sync
+            .latency_bound_us(&reply(request.origin, 0, 0))
+            .is_some());
+    }
+
+    #[test]
+    fn unrequested_ignored() {
+        let mut sync = TimeSync::default();
+        let unrequested = time::Timestamp::unrequested(0);
+        assert_eq!(sync.latency_bound_us(&unrequested), None);
+
+        // It does not take the place of the reply
+        let request = sync.request();
+        assert_eq!(sync.latency_bound_us(&unrequested), None);
+        assert!(sync
+            .latency_bound_us(&reply(request.origin, 0, 0))
+            .is_some());
     }
 }

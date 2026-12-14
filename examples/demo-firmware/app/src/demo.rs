@@ -496,6 +496,12 @@ mod app {
                         tx.try_send(Signal::Common(CommonSignal::FirmwareUpdateDelete))
                             .ok();
                     }
+                    Ok("fan on") => {
+                        tx.try_send(Signal::Fan(FanMode::On)).ok();
+                    }
+                    Ok("fan off") => {
+                        tx.try_send(Signal::Fan(FanMode::Off)).ok();
+                    }
                     Ok("rtt") => sleep_gate::log_stats(),
                     Ok("panic") => {
                         panic!("Don't Panic!");

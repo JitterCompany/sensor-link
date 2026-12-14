@@ -652,6 +652,9 @@ where
                     .await
                     .ok();
             }
+            signal::Status::Fan(mode) => {
+                actions.push(Action::SetFan(mode)).ok();
+            }
             signal::Status::UrgentEvent => {
                 log::info!(target: "Orch", "Urgent event");
                 if !self.network_is_connected() {
@@ -1957,6 +1960,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fan_action(&orch.run().await), Some(FanMode::Off));
+    }
+
+    /// The RTT console switches the fan without touching the settings.
+    #[tokio::test]
+    async fn test_orchestrator_fan_signal_keeps_settings() {
+        let mut orch = init_in_state(AppState::Active);
+        let hash = orch.settings.hash;
+
+        orch.signal_sender()
+            .send(Signal::Fan(FanMode::On))
+            .await
+            .unwrap();
+        assert_eq!(fan_action(&orch.run().await), Some(FanMode::On));
+        assert_eq!(orch.settings.fan, FanMode::Off);
+        assert_eq!(orch.settings.hash, hash);
+        assert_eq!(orch.state, AppState::Active);
     }
 
     /// A reboot restores the fan from the stored settings.

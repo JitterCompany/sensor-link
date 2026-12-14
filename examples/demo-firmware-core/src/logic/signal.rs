@@ -2,7 +2,10 @@
 //! These define all possible input for the business logic.
 
 use crate::logic::{demo_processing::input::DEMO_N_CH, Schedule};
-use demo_protocol::{settings::Settings, status::ChannelStatus};
+use demo_protocol::{
+    settings::{FanMode, Settings},
+    status::ChannelStatus,
+};
 
 pub use sensor_link_firmware::logic::signal::{
     BootReason, CmdSource, DisconnectInfo, NetworkSignal, Signal as CommonSignal, Temperature,
@@ -29,6 +32,10 @@ pub enum Signal {
     Poll(Schedule),
 
     ChannelStatus(AllChannelStatus),
+
+    /// Switch the fan from the RTT console, for testing the wiring. The
+    /// next settings update or reboot sets it back to the stored setting.
+    Fan(FanMode),
 }
 
 impl From<CommonSignal> for Signal {

@@ -20,7 +20,7 @@ starting point for a new product.
 - **Air quality, optional**: a Sensirion SEN6x on the SL23 connector (I2C1, `IO_13`/`IO_14`) adds up to ten channels: PM1 to PM10, humidity, temperature, VOC and NOx index, CO2 and formaldehyde. It is detected at runtime from its I2C pull-ups, which SL23 puts on the module, for example an SL23-SEN6x breakout. Without it those channels stay empty.
 - **Syncs** on an interval (default 15 min). It also syncs early on an urgent event, a channel status change or a button press. Between syncs the modem is off and data queues in SPI flash.
 - **Settings** come from the server: sync interval (0 = always online, or 3 min ... 4 h) data rate and fan. The device confirms them by echoing their hash.
-- **Fan output**: `IO_16` (PE6) on the SL23 connector, J4 column `16`. Active high, 3.3 V: drive a transistor or MOSFET, not the fan itself. Off at boot until the stored settings are read, and kept across reboots.
+- **Fan output**: `IO_16` (PE6) on the SL23 connector, J4 column `16`. Active high, 3.3 V: drive a transistor or MOSFET, not the fan itself. Off at boot until the stored settings are read, and kept across reboots. To test the wiring, `fan on` / `fan off` on the RTT console switch it until the next settings update or reboot.
 - **Commands**: start, stop, reboot and blink, from db-admin or the RTT console.
 - **Robustness**: watchdog fed through the orchestrator, network health checks, error recovery and boot-loop detection.
 - **Updates**: signed images over the air, checked by the bootloader.

@@ -63,6 +63,17 @@ path. Applications should block such downgrades.
 - `Confirmable::map` transforms the inner data and keeps the confirm handle.
 - Circular stores ignore blocks with a foreign layout (other object id or
   fragment size, e.g. left by older firmware) instead of reading them as data.
+- Diagnostic mode: `Cmd::DiagnosticsOn { timeout_s }` keeps the device online
+  until the timeout (at most `MAX_DIAGNOSTICS_TIMEOUT_S`) or `Cmd::DiagnosticsOff`.
+  The client handles both itself. Breaking for exhaustive matches on `Cmd`.
+- New `mqtt-log` feature: in diagnostic mode the device publishes its own log
+  records on `TopicFromDevice::Log`, from memory only. See `mqtt::log_publish`.
+  Breaking: `network_task` takes a `log_in` argument, pass `&mut NoLogs` without
+  the feature. On the server, `DeviceControlIn` gains `DeviceLog`, and the MQTT
+  client stores these records as server logs.
+- `MqttPublish::publish` logs the outcome of every publish under
+  `PUBLISH_LOG_TARGET`. Breaking for `MqttClient` implementations: rename
+  `publish` to `publish_raw` and do not log the outcome there.
 - `Circular::auto_format` decides per circular whether such a block is
   reformatted when the write pointer reaches it. Defaults to `true`, so writes
   no longer stop at a foreign block. Breaking: the `auto_format` argument of

@@ -17,7 +17,9 @@ use demo_protocol::status::Status;
 
 pub use client::DeviceStatusUpload;
 pub use debounced_channel_status::DebouncedChannelStatus;
-pub use network::{network_task, upload, upload::NetworkUploadItem, upload_items, NetworkClient};
+pub use network::{
+    network_task, upload, upload::NetworkUploadItem, upload_items, NetworkClient, NoLogs,
+};
 pub use orchestrator::orch_poll_timer_task;
 pub use sensor_link_firmware::logic::DrainOnDisconnect;
 use strum::EnumCount;

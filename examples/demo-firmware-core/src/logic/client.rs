@@ -12,7 +12,7 @@ use demo_protocol::{
 
 pub use sensor_link_firmware::{
     logic::client::ClientEvent as CommonClientEvent,
-    mqtt::{Event, Message, MqttClient},
+    mqtt::{Event, Message, MqttClient, MqttPublish},
 };
 
 use crate::{

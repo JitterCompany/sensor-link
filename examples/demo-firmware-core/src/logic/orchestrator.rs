@@ -1127,6 +1127,11 @@ where
                 self.state
             }
 
+            // The network client acts on these itself and does not forward them
+            (signal::Generic::Command(Cmd::DiagnosticsOn { .. } | Cmd::DiagnosticsOff, _), _) => {
+                self.state
+            }
+
             // State-specific timeout: ignore if not explicitly handled
             (signal::Generic::Poll(Schedule::State), _state) => self.state,
 

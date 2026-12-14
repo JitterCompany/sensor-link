@@ -60,7 +60,8 @@ arithmetic and the policy.
   absorbed: the trim is set so that the output meets the wall clock at the next check.
   The trim is capped at `max_trim_ppb`, so the output never goes back.
 - A larger residual means the clocks lost lockstep. The output jumps to the wall clock and
-  a warning is logged.
+  a warning is logged. The jump needs two anchors that agree: a single bad anchor (a
+  preempted read) only defers the check to the next poll.
 - Starting values on the first board: 64 s (two cycles of the RTC calibration), 1 ms, 100 ppm.
 
 ### Concurrency

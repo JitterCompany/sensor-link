@@ -83,7 +83,8 @@ pub enum Poll {
     /// No check was due
     Idle,
 
-    /// A check was due, but the wall clock is settling. The output is not affected.
+    /// A check was due, but the wall clock is settling or two anchors disagreed.
+    /// The output is not affected. The next poll tries again.
     Deferred,
 
     /// No anchor yet: the output has the resolution of the wall clock. Poll again soon.
@@ -214,7 +215,7 @@ where
         if since_check < self.policy.interval_ticks {
             return Poll::Idle;
         }
-        self.check()
+        self.check(&segment)
     }
 
     fn reanchor(&self) -> Poll {
@@ -228,8 +229,26 @@ where
         }
     }
 
-    fn check(&self) -> Poll {
-        let anchor = match self.wall.anchor(&self.fast) {
+    /// An anchor for the check. One that is far from `segment` must be confirmed by a
+    /// second one: a single bad anchor must not make the output jump.
+    fn checked_anchor(&self, segment: &Segment) -> Result<Anchor, AnchorError> {
+        let limit = u64::from(self.policy.max_residual_us);
+        let residual_us = |anchor: &Anchor| segment.wall_us(anchor.ticks) - anchor.wall_us;
+
+        let first = self.wall.anchor(&self.fast)?;
+        if residual_us(&first).unsigned_abs() < limit {
+            return Ok(first);
+        }
+        let second = self.wall.anchor(&self.fast)?;
+        if (residual_us(&first) - residual_us(&second)).unsigned_abs() < limit / 2 {
+            Ok(second)
+        } else {
+            Err(AnchorError::Busy)
+        }
+    }
+
+    fn check(&self, segment: &Segment) -> Poll {
+        let anchor = match self.checked_anchor(segment) {
             Ok(anchor) => anchor,
             Err(AnchorError::Busy) => return Poll::Deferred,
             Err(error) => {
@@ -370,6 +389,8 @@ mod tests {
         hidden_ppb: i64,
         known: bool,
         busy: bool,
+        /// The next anchors report their ticks this much too late
+        late_anchors: Vec<u64>,
     }
 
     impl Sim {
@@ -403,6 +424,7 @@ mod tests {
                 hidden_ppb: 0,
                 known: true,
                 busy: false,
+                late_anchors: Vec::new(),
             })))
         }
 
@@ -468,9 +490,10 @@ mod tests {
             while sim.edge_us() == start {
                 sim.advance(1);
             }
+            let late = sim.late_anchors.pop().unwrap_or(0);
             Ok(Anchor {
                 wall_us: sim.edge_us(),
-                ticks: sim.ticks,
+                ticks: sim.ticks + late,
             })
         }
 
@@ -626,6 +649,23 @@ mod tests {
             "residual {residual_us}"
         );
         assert!((time.timestamp_us().unwrap() - sim.exact_us()).abs() <= 1);
+    }
+
+    #[test]
+    fn a_single_bad_anchor_does_not_move_the_output() {
+        let sim = SimClock::new();
+        let time = clock(&sim);
+        run(&time, &sim, 10);
+
+        // Something preempted the anchor read: it reports ticks 1.5 ms after the edge
+        sim.0.borrow_mut().late_anchors = vec![1_500];
+        sim.advance(POLICY.interval_ticks);
+        assert_eq!(time.poll(), Poll::Deferred);
+        assert!((time.timestamp_us().unwrap() - sim.exact_us()).abs() <= 2);
+
+        sim.advance(1_000_000);
+        assert!(matches!(time.poll(), Poll::Trimmed { .. }));
+        assert!(run(&time, &sim, 300) <= 2);
     }
 
     #[test]

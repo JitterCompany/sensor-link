@@ -359,7 +359,9 @@ impl RTC {
 
         // 2. Write value to RTC_CALR. this auto-sets RECALPF
         {
-            let adjust_ppb = correction.error_ppb;
+            // CALP adds pulses and CALM removes them, so a clock that runs fast
+            // (positive error) needs a negative adjustment
+            let adjust_ppb = -correction.error_ppb;
             let steps: i32 = adjust_ppb / (CAL_RESOLUTION_PPB as i32);
             let (cal_plus512, cal_min) = match steps {
                 // negative: only set 9-bit cal_min value

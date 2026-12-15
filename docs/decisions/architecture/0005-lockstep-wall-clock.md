@@ -1,7 +1,7 @@
 # ADR-0005: Wall clock from a fast counter in lockstep with the RTC
 
 ## Status
-**Current Status**: Proposed
+**Current Status**: Accepted
 
 **Date**: 2026-12-14
 
@@ -57,7 +57,8 @@ arithmetic and the policy.
 - The firmware calls `poll()` about once a second from a low priority task. `poll()` takes
   an anchor when there is none, and runs the check when one is due (`CheckPolicy`).
 - The check compares the output with a new anchor. A residual below `max_residual_us` is
-  absorbed: the trim is set so that the output meets the wall clock at the next check.
+  absorbed: the trim is set to remove it by the next check. A rate error that `rate()`
+  does not model leaves a constant residual of that error times the check interval (#97).
   The trim is capped at `max_trim_ppb`, so the output never goes back.
 - A larger residual means the clocks lost lockstep. The output jumps to the wall clock and
   a warning is logged. The jump needs two anchors that agree: a single bad anchor (a

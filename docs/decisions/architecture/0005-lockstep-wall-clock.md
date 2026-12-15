@@ -68,6 +68,11 @@ arithmetic and the policy.
 - Readers never block. They see a whole segment, through `DoubleBuffer`.
 - Writers are short. When one preempts another, the loser marks the segment stale and the
   next `poll()` takes a new anchor.
+- An anchor takes up to one wall clock tick. A write that is based on an anchor is dropped
+  when `set_us()`, `step_us()` or `calibrate()` finished in that time: the adjust wins and
+  the next `poll()` tries again.
+- A trim starts at the moment of the write, not at the anchor. Readers already saw the old
+  slope up to then.
 
 ## Consequences
 - The output is monotonic, apart from `set_us()`, steps and a lost lockstep.

@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use super::{AdjustableTimestampSource, CalError, Error, TimestampSource};
 use crate::{
     logic::time_adjust::{DriftError, TempErrorEstimate, TotalDriftError},
-    sync::DoubleBuffer,
+    sync::{BufferVersion, DoubleBuffer},
 };
 
 /// A monotonic tick counter that never stops and never steps
@@ -83,8 +83,8 @@ pub enum Poll {
     /// No check was due
     Idle,
 
-    /// A check was due, but the wall clock is settling or two anchors disagreed.
-    /// The output is not affected. The next poll tries again.
+    /// The wall clock is settling, two anchors disagreed, or the clock was adjusted
+    /// while the anchor was taken. The output is not affected. The next poll tries again.
     Deferred,
 
     /// No anchor yet: the output has the resolution of the wall clock. Poll again soon.
@@ -191,7 +191,7 @@ where
             segment: DoubleBuffer::new(None),
             stale: AtomicBool::new(false),
         };
-        time.reanchor();
+        time.reanchor(time.segment.version());
         time
     }
 
@@ -208,23 +208,24 @@ where
         if self.stale.swap(false, Ordering::Relaxed) {
             self.write(|segment| *segment = None);
         }
+        let version = self.segment.version();
         let Some(segment) = self.segment.read() else {
-            return self.reanchor();
+            return self.reanchor(version);
         };
         let since_check = self.fast.ticks().saturating_sub(segment.checked_ticks);
         if since_check < self.policy.interval_ticks {
             return Poll::Idle;
         }
-        self.check(&segment)
+        self.check(&segment, version)
     }
 
-    fn reanchor(&self) -> Poll {
+    /// `version` is from before the caller found the output without a valid anchor
+    fn reanchor(&self, version: BufferVersion) -> Poll {
         match self.wall.anchor(&self.fast) {
-            Ok(anchor) => {
-                let rate = self.wall.rate();
-                self.write(|segment| *segment = Some(Segment::anchored(anchor, rate)));
+            Ok(anchor) => self.write_if_unchanged(version, |slot| {
+                *slot = Some(Segment::anchored(anchor, self.wall.rate()));
                 Poll::Anchored
-            }
+            }),
             Err(error) => Poll::Unanchored(error),
         }
     }
@@ -247,42 +248,43 @@ where
         }
     }
 
-    fn check(&self, segment: &Segment) -> Poll {
+    /// `version` is from before `segment` was read
+    fn check(&self, segment: &Segment, version: BufferVersion) -> Poll {
         let anchor = match self.checked_anchor(segment) {
             Ok(anchor) => anchor,
             Err(AnchorError::Busy) => return Poll::Deferred,
             Err(error) => {
-                self.write(|segment| *segment = None);
-                return Poll::Unanchored(error);
+                return self.write_if_unchanged(version, |slot| {
+                    *slot = None;
+                    Poll::Unanchored(error)
+                });
             }
         };
-        let rate = self.wall.rate();
         let policy = self.policy;
-        let mut result = Poll::Deferred;
-        self.write(|slot| {
+        let result = self.write_if_unchanged(version, |slot| {
+            let rate = self.wall.rate();
             let Some(segment) = slot else {
                 *slot = Some(Segment::anchored(anchor, rate));
-                result = Poll::Anchored;
-                return;
+                return Poll::Anchored;
             };
             let residual_us = segment.wall_us(anchor.ticks) - anchor.wall_us;
             if residual_us.unsigned_abs() >= u64::from(policy.max_residual_us) {
                 *slot = Some(Segment::anchored(anchor, rate));
-                result = Poll::Reanchored { residual_us };
-                return;
+                return Poll::Reanchored { residual_us };
             }
             let interval_us = i128::from(policy.interval_ticks.max(1)) * i128::from(rate.num)
                 / i128::from(rate.den.max(1));
             let max_trim = i128::from(policy.max_trim_ppb);
             let trim_ppb = (-i128::from(residual_us) * PPB / interval_us.max(1))
                 .clamp(-max_trim, max_trim) as i32;
-            let mut next = segment.continued(anchor.ticks, rate, trim_ppb);
+            // The new slope starts now: readers already saw the old one up to here
+            let mut next = segment.continued(self.fast.ticks(), rate, trim_ppb);
             next.checked_ticks = anchor.ticks;
             *slot = Some(next);
-            result = Poll::Trimmed {
+            Poll::Trimmed {
                 residual_us,
                 trim_ppb,
-            };
+            }
         });
         if let Poll::Reanchored { residual_us } = result {
             log::warn!("Wall clock lost lockstep: output was {residual_us} us ahead, re-anchored");
@@ -296,6 +298,24 @@ where
             Some(mut segment) => update(&mut segment),
             None => self.stale.store(true, Ordering::Relaxed),
         }
+    }
+
+    /// For a write that is based on an anchor: the anchor takes a while, and an adjust
+    /// that finished in that time must win. No other write can finish while the lock
+    /// is held, so the version check has no window.
+    fn write_if_unchanged(
+        &self,
+        mut version: BufferVersion,
+        update: impl FnOnce(&mut Option<Segment>) -> Poll,
+    ) -> Poll {
+        let Some(mut slot) = self.segment.try_write() else {
+            self.stale.store(true, Ordering::Relaxed);
+            return Poll::Deferred;
+        };
+        if self.segment.new_data_available_since(&mut version) {
+            return Poll::Deferred;
+        }
+        update(&mut slot)
     }
 }
 
@@ -325,7 +345,8 @@ where
                 }
             }),
             Step::Reset => {
-                self.reanchor();
+                self.write(|segment| *segment = None);
+                self.reanchor(self.segment.version());
             }
         }
         Ok(())
@@ -334,7 +355,7 @@ where
     fn set_us(&self, time_us: i64) -> Result<(), Error> {
         self.write(|segment| *segment = None);
         self.wall.set_us(time_us)?;
-        self.reanchor();
+        self.reanchor(self.segment.version());
         Ok(())
     }
 
@@ -391,6 +412,8 @@ mod tests {
         busy: bool,
         /// The next anchors report their ticks this much too late
         late_anchors: Vec<u64>,
+        /// Runs once, right after the next anchor is taken: a task that preempts the caller
+        after_anchor: Option<Box<dyn FnOnce()>>,
     }
 
     impl Sim {
@@ -425,7 +448,12 @@ mod tests {
                 known: true,
                 busy: false,
                 late_anchors: Vec::new(),
+                after_anchor: None,
             })))
+        }
+
+        fn preempt_after_anchor(&self, task: impl FnOnce() + 'static) {
+            self.0.borrow_mut().after_anchor = Some(Box::new(task));
         }
 
         fn advance(&self, ticks: u64) {
@@ -491,10 +519,16 @@ mod tests {
                 sim.advance(1);
             }
             let late = sim.late_anchors.pop().unwrap_or(0);
-            Ok(Anchor {
+            let anchor = Anchor {
                 wall_us: sim.edge_us(),
                 ticks: sim.ticks + late,
-            })
+            };
+            let task = sim.after_anchor.take();
+            drop(sim);
+            if let Some(task) = task {
+                task();
+            }
+            Ok(anchor)
         }
 
         fn rate(&self) -> Rate {
@@ -520,6 +554,10 @@ mod tests {
 
     fn clock(sim: &SimClock) -> LockstepTime<SimClock, SimClock> {
         LockstepTime::new(sim.clone(), sim.clone(), POLICY)
+    }
+
+    fn error_us(time: &LockstepTime<SimClock, SimClock>, sim: &SimClock) -> i64 {
+        time.timestamp_us().unwrap() - sim.exact_us()
     }
 
     /// Runs for `seconds`, polls once a second and reads every 10 ms.
@@ -746,5 +784,107 @@ mod tests {
         // 10 years without a poll. The scale has a resolution of 0.23 ppb.
         sim.advance(10 * 365 * 86_400 * 1_000_000);
         assert!((time.timestamp_us().unwrap() - sim.exact_us()).abs() <= 100_000);
+    }
+
+    #[test]
+    fn a_set_during_the_check_wins() {
+        let sim = SimClock::new();
+        let time = Rc::new(clock(&sim));
+        sim.advance(POLICY.interval_ticks);
+
+        let task_time = time.clone();
+        sim.preempt_after_anchor(move || task_time.set_us(1_800_000_000_000_000).unwrap());
+        assert_eq!(time.poll(), Poll::Deferred);
+        assert!(error_us(&time, &sim).abs() <= 2);
+
+        let worst = run(&time, &sim, 200);
+        assert!(worst <= 2, "error {worst} us");
+    }
+
+    #[test]
+    fn a_step_during_the_check_wins() {
+        let sim = SimClock::new();
+        let time = Rc::new(clock(&sim));
+        sim.advance(POLICY.interval_ticks);
+
+        let task_time = time.clone();
+        sim.preempt_after_anchor(move || task_time.step_us(100_000).unwrap());
+        assert_eq!(time.poll(), Poll::Deferred);
+        assert!(error_us(&time, &sim).abs() <= 2);
+
+        // The next poll runs the check again, and has nothing to correct
+        let Poll::Trimmed { residual_us, .. } = time.poll() else {
+            panic!("expected a trim");
+        };
+        assert!(residual_us.abs() <= 2, "residual {residual_us}");
+    }
+
+    #[test]
+    fn a_calibration_during_the_check_wins() {
+        let sim = SimClock::new();
+        let time = Rc::new(clock(&sim));
+        sim.advance(POLICY.interval_ticks);
+
+        let task_time = time.clone();
+        sim.preempt_after_anchor(move || {
+            let correction = TotalDriftError {
+                error_ppb: 250_000,
+                uncertainty_ppb: 0,
+            };
+            task_time.calibrate(&correction).unwrap();
+        });
+        assert_eq!(time.poll(), Poll::Deferred);
+
+        let worst = run(&time, &sim, 200);
+        assert!(worst <= 2, "error {worst} us");
+    }
+
+    #[test]
+    fn a_set_during_the_first_anchor_wins() {
+        let sim = SimClock::new();
+        sim.0.borrow_mut().known = false;
+        let time = Rc::new(clock(&sim));
+        sim.0.borrow_mut().known = true;
+
+        let task_time = time.clone();
+        sim.preempt_after_anchor(move || task_time.set_us(1_800_000_000_000_000).unwrap());
+        assert_eq!(time.poll(), Poll::Deferred);
+        assert!(error_us(&time, &sim).abs() <= 2);
+    }
+
+    #[test]
+    fn a_reset_step_drops_the_old_anchor() {
+        let sim = SimClock::new();
+        let time = clock(&sim);
+
+        sim.0.borrow_mut().busy = true;
+        time.step_us(5_000_000).unwrap();
+        let wall_tick_us = (TICK_US / WALL_TICKS_PER_SEC) as i64;
+        assert!(error_us(&time, &sim).abs() <= wall_tick_us);
+
+        sim.0.borrow_mut().busy = false;
+        assert_eq!(time.poll(), Poll::Anchored);
+        assert!(error_us(&time, &sim).abs() <= 2);
+    }
+
+    #[test]
+    fn a_trim_never_takes_back_what_readers_saw() {
+        let sim = SimClock::new();
+        let time = Rc::new(clock(&sim));
+        sim.0.borrow_mut().wall -= 900_i128 << 32;
+        sim.advance(POLICY.interval_ticks);
+
+        // The poll task is preempted for 1 s between its anchor and its write
+        let seen = Rc::new(RefCell::new(0));
+        let (task_time, task_sim, task_seen) = (time.clone(), sim.clone(), seen.clone());
+        sim.preempt_after_anchor(move || {
+            task_sim.advance(1_000_000);
+            *task_seen.borrow_mut() = task_time.timestamp_us().unwrap();
+        });
+        let Poll::Trimmed { trim_ppb, .. } = time.poll() else {
+            panic!("expected a trim");
+        };
+        assert!(trim_ppb < -10_000, "trim {trim_ppb}");
+        assert!(time.timestamp_us().unwrap() >= *seen.borrow());
     }
 }

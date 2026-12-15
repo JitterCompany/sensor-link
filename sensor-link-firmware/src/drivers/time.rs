@@ -5,6 +5,8 @@
 
 use core::num::TryFromIntError;
 
+pub mod lockstep;
+
 use crate::{
     logic::time_adjust::{self, DriftError, ErrorEstimate, TempErrorEstimate},
     sync::{DoubleBuffer, OnceLock},
@@ -339,6 +341,9 @@ impl TimeCorrection {
 /// keeps ticking and (optionally) a high resolution clock. The goal
 /// is to reach 1us time resolution while maintaining a long-term
 /// accurate time with minimal discontinuities.
+///
+/// If both clocks come from the same oscillator, use [lockstep::LockstepTime]:
+/// this type estimates the rate between them, which can get stuck (ADR-0005).
 ///
 /// # Examples
 ///

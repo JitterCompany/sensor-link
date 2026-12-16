@@ -84,10 +84,10 @@ impl CEREG {
 #[at_cmd(
     "I",
     IdentificationInformationResponse,
+    parse = parse_identification,
     value_sep = false,
     termination = "\r"
 )]
-#[allow(dead_code)] // unused command, kept for reference
 pub struct IdentificationInformation;
 
 /// 2.5 Manufacturer identification +CGMI
@@ -124,8 +124,9 @@ pub struct ATE {
     pub value: u8,
 }
 
+/// An EC21 answers an accepted `AT+QPOWD` after about 360 ms, so 300 ms is too short.
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+QPOWD", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+QPOWD", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct PowerDown {
     #[at_arg(position = 0)]
     /// 0 = immediate power down, 1 = normal power down

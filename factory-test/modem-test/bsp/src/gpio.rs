@@ -5,7 +5,7 @@
 use core::convert::Infallible;
 
 use cortex_m::interrupt::free;
-use embedded_hal::digital::{ErrorType, OutputPin};
+use embedded_hal::digital::{ErrorType, OutputPin, StatefulOutputPin};
 use paste::paste;
 use stm32ral::{gpio, modify_reg, read_reg, write_reg};
 
@@ -291,6 +291,16 @@ impl Pin {
         }
     }
 
+    /// Check if the pin is set to output high. Reads the `ODR` register.
+    ///
+    /// Note: this is *not* necessarily the same as the pin's input state,
+    /// this is purely the current *output state* of the pin.
+    pub fn is_set_high(&self) -> bool {
+        let port = read_reg!(stm32ral::gpio, unsafe { instance(self.port) }, ODR);
+
+        (port & (1 << self.pin as u8)) > 0
+    }
+
     /// Check if the pin's input voltage is high. Reads from the `IDR` register.
     ///
     /// Note: this is *not* necessarily the same as the pin's output state,
@@ -389,5 +399,15 @@ impl OutputPin for Pin {
 
     fn set_high(&mut self) -> Result<(), Self::Error> {
         Ok(Pin::set_high(self))
+    }
+}
+
+impl StatefulOutputPin for Pin {
+    fn is_set_high(&mut self) -> Result<bool, Self::Error> {
+        Ok(Pin::is_set_high(self))
+    }
+
+    fn is_set_low(&mut self) -> Result<bool, Self::Error> {
+        Ok(!Pin::is_set_high(self))
     }
 }

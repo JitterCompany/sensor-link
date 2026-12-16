@@ -7,6 +7,30 @@ path. Applications should block such downgrades.
 
 ## Unreleased
 
+- **No downgrade:** the Quectel driver detects the module at runtime (ADR-0002). A host
+  with an SL modem slot now runs the `SL-modem-B-MUXPE mPCIe · EG915N` card next to the
+  EC2x cards. A device with an SL modem slot must not downgrade to an older sensor-link:
+  besides the new card, an EC2x where 3 Mbaud failed now stores 921600, which older
+  firmware does not probe. Boards with a soldered EG915 (`DiscreteEg915`) are not affected.
+  - `ModemVariant` is now `ModemPower`: the board's pins and sequence only. `MiniPcie` is
+    now `SlModemSlot`, `Eg915` is now `DiscreteEg915`. The old names stay as deprecated
+    aliases, so applications build unchanged.
+  - After power-on the driver polls `AT` at the last rate, then 115200, 921600 and 3000000
+    (one fixed set for every module), identifies the module with `ATI`, then switches to
+    the fastest rate the module supports: EC2x 3 Mbaud, EG915N 921600. The new rate is
+    stored with `AT&W` only after it answered `AT` and `ATI`. A rate that fails is
+    skipped until the MCU restarts. An unknown module on a slot stays at 115200 with a
+    warning. `Quectel::module()` returns the detected module.
+  - `DiscreteEg915` behaves as `Eg915` did: it accepts any EG915 model and stays at
+    115200 with nothing stored. `ModemPower::max_baudrate` is the host cap behind this.
+  - `SlModemSlot` and `DiscreteEg915` keep the module supply off for at least 2 s, also
+    right after MCU start. An EG915 powered on again at once did not answer.
+  - Power-off retries `AT+QPOWD` once per second until accepted (an EC21 refuses it for
+    about 9 s after `RDY`), waits 3 s after `POWERED DOWN` instead of 1 s, and cuts the
+    supply after 65 s at most, or after 5 attempts without any reply.
+  - Protocol: new `Error::UnsupportedModem`, returned for a module the host does not
+    accept. Breaking for exhaustive matches on `Error`.
+
 - Protocol: `DeviceInfoV3` has an optional `sim_iccid`. The Quectel driver reads it
   with `AT+QCCID`, so the server no longer depends on a manually entered SIM ID.
   Old servers ignore the field and old firmware omits it. Breaking: struct literals

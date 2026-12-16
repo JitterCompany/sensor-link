@@ -102,6 +102,12 @@ pub trait MutU32: U32 {
 pub trait BaudRateControl {
     fn set_baud_rate(&mut self, baud_rate: u32);
     fn get_baud_rate(&self) -> u32;
+
+    /// Turn RTS/CTS hardware flow control on or off. Returns false, and changes
+    /// nothing, on a UART without flow control pins.
+    fn set_flow_control(&mut self, _on: bool) -> bool {
+        false
+    }
 }
 
 // blanket impl for  &mut T: BaudRateControl
@@ -114,6 +120,11 @@ impl<T: BaudRateControl> BaudRateControl for &mut T {
     #[inline]
     fn get_baud_rate(&self) -> u32 {
         T::get_baud_rate(self)
+    }
+
+    #[inline]
+    fn set_flow_control(&mut self, on: bool) -> bool {
+        T::set_flow_control(self, on)
     }
 }
 

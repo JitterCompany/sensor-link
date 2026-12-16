@@ -32,7 +32,7 @@ use crate::{
     traits::{BaudRateControl, ErrorReport, Split, Suspend, Suspendable},
 };
 
-use commands::{file::responses::Upload, *};
+use commands::{file::responses::Upload, general::FlowControl, *};
 use types::*;
 
 pub use config::Config;
@@ -286,6 +286,8 @@ where
         } else {
             0
         };
+        // The module forgets AT+IFC on a power cycle, and may have rebooted on its own
+        let host_flow_control = self.uart.set_flow_control(false);
         self.find_baudrate(boot_timeout_ms).await?;
         if booting {
             // RDY came at the rate the module answers at, or was lost at another rate.
@@ -295,7 +297,17 @@ where
                 .await;
         }
         let module = self.identify().await?;
+        if host_flow_control {
+            // A module that stayed powered can still have it on, and the AT&W of
+            // a baud rate switch would store it.
+            if let Err(err) = self.client.send(&set_flow_control(FlowControl::None)).await {
+                log::warn!(target: "quectel", "AT+IFC=0,0 failed: {err:?}");
+            }
+        }
         self.switch_baudrate(module).await?;
+        if host_flow_control {
+            self.enable_flow_control().await;
+        }
 
         let cmd = general::ATE { value: 0 };
         self.client.send(&cmd).await.map_err(Error::Client)?;
@@ -471,6 +483,31 @@ where
         }
 
         Ok(())
+    }
+
+    /// Turn on RTS/CTS for this power-on only. It is never stored with `AT&W`: firmware
+    /// without flow control must still find a working module after a power cycle.
+    /// Back to no flow control if the module stops answering.
+    async fn enable_flow_control(&mut self) {
+        if let Err(err) = self
+            .client
+            .send(&set_flow_control(FlowControl::RtsCts))
+            .await
+        {
+            log::warn!(target: "quectel", "AT+IFC refused: {err:?}");
+            return;
+        }
+        self.uart.set_flow_control(true);
+        if self.client.send(&general::AT).await.is_ok() {
+            log::info!(target: "quectel", "RTS/CTS flow control on");
+            return;
+        }
+
+        log::error!(target: "quectel", "No answer with RTS/CTS, back to no flow control");
+        self.uart.set_flow_control(false);
+        if let Err(err) = self.client.send(&set_flow_control(FlowControl::None)).await {
+            log::error!(target: "quectel", "AT+IFC=0,0 failed: {err:?}");
+        }
     }
 
     async fn try_autodetect_apn(&mut self) {
@@ -1936,6 +1973,14 @@ impl<R: Read + ErrorReport + Suspendable> QuectelBackend<R> {
                 }
             }
         }
+    }
+}
+
+/// `AT+IFC` with the same method for both directions
+fn set_flow_control(method: FlowControl) -> general::SetFlowControl {
+    general::SetFlowControl {
+        dce_by_dte: method,
+        dte_by_dce: method,
     }
 }
 

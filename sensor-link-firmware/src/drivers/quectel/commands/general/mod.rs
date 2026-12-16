@@ -9,7 +9,7 @@ pub mod urc;
 use responses::*;
 
 use super::NoResponse;
-use atat::atat_derive::AtatCmd;
+use atat::atat_derive::{AtatCmd, AtatEnum};
 
 #[derive(Debug, Clone, AtatCmd)]
 #[at_cmd("", NoResponse, timeout_ms = 1000, termination = "\r")]
@@ -171,6 +171,41 @@ pub struct SetBaudRate {
     pub rate: u32,
 }
 
+/// Flow control method of one direction, for `AT+IFC`
+#[derive(Debug, Clone, Copy, PartialEq, AtatEnum)]
+#[at_enum(u8)]
+pub enum FlowControl {
+    None = 0,
+    RtsCts = 2,
+}
+
+/// `AT+IFC`: flow control of both directions. Not stored unless `AT&W` follows.
+#[derive(Debug, Clone, AtatCmd)]
+#[at_cmd("+IFC", NoResponse, timeout_ms = 300, termination = "\r")]
+pub struct SetFlowControl {
+    /// How the host stops the module from sending: RTS
+    pub dce_by_dte: FlowControl,
+    /// How the module stops the host from sending: CTS
+    pub dte_by_dce: FlowControl,
+}
+
 #[derive(Debug, Clone, AtatCmd)]
 #[at_cmd("&W", NoResponse, timeout_ms = 300, termination = "\r")]
 pub struct StoreBaudrate;
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use atat::AtatCmd;
+
+    #[test]
+    fn set_flow_control_bytes() {
+        let cmd = SetFlowControl {
+            dce_by_dte: FlowControl::RtsCts,
+            dte_by_dce: FlowControl::RtsCts,
+        };
+        let mut buf = [0u8; 32];
+        let len = cmd.write(&mut buf);
+        assert_eq!(&buf[..len], b"AT+IFC=2,2\r");
+    }
+}

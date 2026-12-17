@@ -17,45 +17,79 @@ Local-only web page for the demo-server database:
 
 ## Running
 
+It runs as the `db-admin` service of both compose stacks, in the image from
+[../../deploy/db-admin/Dockerfile](../../deploy/db-admin/Dockerfile): Python
+plus a psql client. Locally it comes up with the rest of the dev stack:
+
 ```sh
-docker compose -f ../../dev/docker-compose.yml up -d   # if not running yet
-./db-admin.py
+docker compose -f ../../dev/docker-compose.yml up -d
+# http://localhost:8088
 ```
 
-It prints the command it runs SQL through and the database and role it
-reached, then serves <http://127.0.0.1:8088>.
+- This directory is mounted into the container. A page edit shows at the next
+  load, a `db-admin.py` edit after
+  `docker compose -f ../../dev/docker-compose.yml restart db-admin`.
+- It logs the database, host and role it reached, or why it could not.
 
-- Binding is localhost-only. The tool has no authentication of its own.
+Notes:
+
+- Published on the host's loopback only. The tool has no authentication of
+  its own.
 - Other pages in the same browser can reach localhost too, so it refuses
-  requests with a foreign `Host` (DNS rebinding) and POSTs that are not JSON
-  or carry a foreign `Origin` (cross-site requests).
+  requests whose `Host` is not a loopback name (DNS rebinding) and POSTs that
+  are not JSON or carry an `Origin` other than the `Host` (cross-site
+  requests). Any port is accepted, so a tunnel may use any local port.
 - It connects as the database owner, so the only guard on a mistake is the
   confirmation dialog.
-- SQL runs as `psql` inside the TimescaleDB container. Queries return their
-  rows as JSON (`json_agg`), so nothing parses psql's text output.
+- SQL runs through `psql` over the Docker network. Queries return their rows
+  as JSON (`json_agg`), so nothing parses psql's text output.
+- No docker socket, runs as `nobody`.
 
 | Env var | Default | |
 |---|---|---|
+| `BIND_ADDR` | `127.0.0.1` | listen address; the compose services set `0.0.0.0` |
 | `PORT` | `8088` | HTTP port |
-| `DB_NAME` | `demo` | database |
-| `DB_USER` | `demo` | PostgreSQL role |
-| `SSH_TARGET` | unset | `user@host` of a deployed stack, see below |
-| `DB_ADMIN_SQL_CMD` | from the two above | any command that reads SQL on stdin and prints psql output |
+| `PGHOST`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` | unset | the [psql connection](https://www.postgresql.org/docs/current/libpq-envars.html) |
 
-A deployed stack, over SSH:
+## Running on the server
+
+The deploy stack runs it with `db-admin` in `COMPOSE_PROFILES`, published on
+the host's loopback (`127.0.0.1:$DB_ADMIN_PORT`, 8090). Nothing is exposed to
+the internet, but the page has no login and acts as the database owner, so
+anything that reaches the host's loopback can use it:
+
+- every local account and process on the host,
+- every SSH login that may forward ports, not only the stack's user.
+
+That suits a host with one admin. On a shared host, restrict forwarding
+(`AllowTcpForwarding`, `PermitOpen` in `sshd_config`).
+
+Docker 28.3.3 or newer: older versions let hosts on the same network segment
+reach ports published on `127.0.0.1`
+([28.0.0](https://docs.docker.com/engine/release-notes/28/), and after a
+firewalld reload until 28.3.3, CVE-2025-54388).
+
+One-time setup. From `examples/demo-server` on your machine:
 
 ```sh
-SSH_TARGET=demo@host ./db-admin.py
-# runs: ssh demo@host 'docker compose exec -T timescaledb psql -qX -U demo -d demo'
+ssh demo@host mkdir -p db-admin
+scp deploy/db-admin/Dockerfile tools/db-admin/{db-admin.py,index.html} demo@host:db-admin/
 ```
 
-- The compose project has to be the SSH user's home directory, which is
-  where `ssh` starts. A dedicated user for the stack does that.
-- That user runs `docker` without `sudo`, so it is in the `docker` group.
-- The key must load without a prompt (agent or no passphrase): nothing can
-  answer one.
-- The SQL arrives over the container's local socket, so no database port
-  is opened.
+Then in the stack directory on the host, add db-admin to `COMPOSE_PROFILES`
+in `.env` and run `docker compose up -d --build db-admin`.
+
+- To update, copy the two files again. A new `index.html` shows at the next
+  page load, a new `db-admin.py` after `docker compose restart db-admin`.
+
+Then, from your machine:
+
+```sh
+ssh -N -L 8090:127.0.0.1:8090 demo@host
+# open http://localhost:8090
+```
+
+Any free local port works in place of the first 8090.
 
 ## Using it
 

@@ -33,7 +33,7 @@ use crate::{
     time::init as time_init,
 };
 use demo_firmware_core::{
-    demo_protocol::{cmd::Cmd, event::Event},
+    demo_protocol::{cmd::Cmd, event::Event, settings::FanMode},
     drivers::{
         boot_stats,
         bq25672::{BatteryCharger as _, BQ25672},
@@ -200,6 +200,7 @@ mod app {
         board_adc: &'static BoardAdc,
         charger: &'static ChargerArbiter,
         rail_5v5: Rail5V5,
+        fan: hardware::Pin,
         button_held_at_boot: bool,
         button: hardware::TriggeredInputPin,
         processing_settings_s: ProcessingSettingsTx,
@@ -416,6 +417,7 @@ mod app {
                 board_adc,
                 charger,
                 rail_5v5: hw.rail_5v5,
+                fan: hw.fan,
                 button_held_at_boot,
                 button,
                 processing_settings_s,
@@ -494,6 +496,12 @@ mod app {
                         tx.try_send(Signal::Common(CommonSignal::FirmwareUpdateDelete))
                             .ok();
                     }
+                    Ok("fan on") => {
+                        tx.try_send(Signal::Fan(FanMode::On)).ok();
+                    }
+                    Ok("fan off") => {
+                        tx.try_send(Signal::Fan(FanMode::Off)).ok();
+                    }
                     Ok("rtt") => sleep_gate::log_stats(),
                     Ok("panic") => {
                         panic!("Don't Panic!");
@@ -506,7 +514,7 @@ mod app {
         }
     }
 
-    #[task(local= [boot_stats, measurement_cancel_s, processing_settings_s, orchestrator, watchdog, charger, rail_5v5, button_held_at_boot], shared = [], priority=4)]
+    #[task(local= [boot_stats, measurement_cancel_s, processing_settings_s, orchestrator, watchdog, charger, rail_5v5, fan, button_held_at_boot], shared = [], priority=4)]
     async fn orchestrator(cx: orchestrator::Context) {
         let measurement_cancel_s = cx.local.measurement_cancel_s;
         let processing_settings_s = cx.local.processing_settings_s;
@@ -603,6 +611,13 @@ mod app {
                     }
                     Action::ApplySettings(settings) => {
                         processing_settings_s.send(settings).ok();
+                    }
+                    Action::SetFan(mode) => {
+                        log::info!(target: "main", "Fan {mode:?}");
+                        match mode {
+                            FanMode::Off => cx.local.fan.set_low(),
+                            FanMode::On => cx.local.fan.set_high(),
+                        }
                     }
                     Action::Reboot => {
                         log::warn!("Rebooting in 3 sec...");

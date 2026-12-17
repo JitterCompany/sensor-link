@@ -109,6 +109,7 @@ mod tests {
         Settings {
             data_rate: Default::default(),
             sync_interval_s: 900,
+            fan: Default::default(),
             hash: 0,
         }
     }

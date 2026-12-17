@@ -307,6 +307,9 @@ async fn orchestrator_task(
                 Action::ApplySettings(settings) => {
                     settings_tx.send(settings).ok();
                 }
+                Action::SetFan(mode) => {
+                    log::info!(target: "Main", "fan {mode:?}");
+                }
                 Action::ScheduleTimer(changes) => {
                     for (schedule, dt) in changes.iter() {
                         match schedule {

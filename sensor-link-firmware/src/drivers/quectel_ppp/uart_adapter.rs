@@ -7,6 +7,10 @@ use core::fmt::Debug;
 /// Suggested fill-buffer size: one DMA-ring drain per `fill_buf`.
 pub const FILL_BUF_LEN: usize = 512;
 
+/// Read errors in a row before the PPP session ends. A UART overrun loses bytes
+/// once: the frame check drops the damaged frame and TCP sends it again.
+const MAX_READ_ERRORS: u8 = 8;
+
 #[derive(Debug)]
 pub enum PppIoError<RE, WE> {
     Read(RE),
@@ -38,6 +42,8 @@ pub struct PppIo<'a, R, W> {
     pos: usize,
     /// Valid bytes in `buf`.
     cap: usize,
+    /// Failed reads since the last good one.
+    read_errors: u8,
 }
 
 impl<'a, R, W> PppIo<'a, R, W>
@@ -52,6 +58,7 @@ where
             buf,
             pos: 0,
             cap: 0,
+            read_errors: 0,
         }
     }
 
@@ -93,7 +100,17 @@ where
         if self.pos == self.cap {
             // The PPP runner cancels this future to send a packet. Change `pos` and
             // `cap` only after the read, or a cancelled read replays the old bytes.
-            let read = self.rx.read(self.buf).await.map_err(PppIoError::Read)?;
+            let read = loop {
+                match self.rx.read(self.buf).await {
+                    Ok(read) => break read,
+                    Err(e) if self.read_errors < MAX_READ_ERRORS => {
+                        self.read_errors += 1;
+                        log::warn!(target: "quectel-ppp", "UART read error, bytes lost: {e:?}");
+                    }
+                    Err(e) => return Err(PppIoError::Read(e)),
+                }
+            };
+            self.read_errors = 0;
             self.pos = 0;
             self.cap = read;
         }
@@ -130,15 +147,30 @@ mod tests {
         chunks: std::vec::Vec<std::vec::Vec<u8>>,
         /// The next read is pending once before it returns its chunk.
         pending_once: bool,
+        /// This many reads fail before the next chunk.
+        errors: usize,
+    }
+
+    #[derive(Debug)]
+    struct Overrun;
+
+    impl embedded_io_async::Error for Overrun {
+        fn kind(&self) -> embedded_io_async::ErrorKind {
+            embedded_io_async::ErrorKind::Other
+        }
     }
 
     impl embedded_io_async::ErrorType for ScriptedRx {
-        type Error = core::convert::Infallible;
+        type Error = Overrun;
     }
     impl embedded_io_async::Read for ScriptedRx {
         async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
             if core::mem::take(&mut self.pending_once) {
                 tokio::task::yield_now().await;
+            }
+            if self.errors > 0 {
+                self.errors -= 1;
+                return Err(Overrun);
             }
             if self.chunks.is_empty() {
                 return Ok(0);
@@ -218,6 +250,34 @@ mod tests {
         }
 
         assert_eq!(io.fill_buf().await.unwrap(), b"world");
+    }
+
+    #[tokio::test]
+    async fn a_read_error_does_not_end_the_session() {
+        let rx = ScriptedRx {
+            chunks: vec![b"hello".to_vec()],
+            errors: 1,
+            ..Default::default()
+        };
+        let mut buf = [0u8; 8];
+        let mut io = PppIo::new(rx, RecordingTx::default(), &mut buf);
+
+        assert_eq!(io.fill_buf().await.unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn repeated_read_errors_end_the_session() {
+        let rx = ScriptedRx {
+            errors: usize::from(MAX_READ_ERRORS) + 1,
+            ..Default::default()
+        };
+        let mut buf = [0u8; 8];
+        let mut io = PppIo::new(rx, RecordingTx::default(), &mut buf);
+
+        assert!(matches!(
+            io.fill_buf().await,
+            Err(PppIoError::Read(Overrun))
+        ));
     }
 
     #[tokio::test]

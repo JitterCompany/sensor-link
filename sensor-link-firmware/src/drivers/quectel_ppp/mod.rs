@@ -27,6 +27,7 @@ use embassy_sync::{
     blocking_mutex::{raw::CriticalSectionRawMutex, Mutex as BlockingMutex},
     channel::Channel,
 };
+use embassy_time::Duration;
 use embedded_io_async::{Read, Write};
 use embedded_tls::{TlsConfig, TlsConnection, TlsContext};
 use heapless::String;
@@ -59,6 +60,9 @@ const PPP_CONTEXT_ID: u8 = 1;
 const LINK_UP_TIMEOUT_MS: u32 = 180_000;
 /// DNS / TCP connect / TLS handshake step budget.
 const STEP_TIMEOUT_MS: u32 = 30_000;
+/// A TCP connection that gets no answer for this long is aborted. Without it a
+/// write on a dead link waits forever.
+const TCP_TIMEOUT_S: u64 = 60;
 /// Backoff between bring-up attempts while the link is wanted.
 const BRINGUP_RETRY_MS: u32 = 5_000;
 
@@ -218,6 +222,11 @@ where
                     desired = cmd;
                 }
                 if desired == LinkCommand::Down {
+                    if power.is_powered() {
+                        uart.suspend();
+                        power.power_off();
+                        log::info!(target: "quectel-ppp", "modem powered down");
+                    }
                     desired = CMD.receive().await;
                     continue;
                 }
@@ -229,6 +238,9 @@ where
                     Ok(info) => info,
                     Err(e) => {
                         log::warn!(target: "quectel-ppp", "bring-up failed: {e:?}");
+                        // The modem may still be in data mode. Retry from power-on.
+                        uart.suspend();
+                        power.power_off();
                         if let Some(cmd) = CMD.receive().with_timeout_ms(BRINGUP_RETRY_MS).await {
                             desired = cmd;
                         }
@@ -254,8 +266,10 @@ where
                     Select2::A(result) => {
                         log::warn!(target: "quectel-ppp", "PPP ended: {result:?}");
                         stack.set_config_v4(ConfigV4::None);
-                        // Modem fell back to command mode (or died); the next
-                        // loop iteration re-runs the bring-up.
+                        // The modem may be in data mode, in command mode or dead.
+                        // Power it off, so the next bring-up starts from power-on.
+                        uart.suspend();
+                        power.power_off();
                         if let Some(cmd) = CMD.receive().with_timeout_ms(BRINGUP_RETRY_MS).await {
                             desired = cmd;
                         }
@@ -412,6 +426,7 @@ impl<RNG: CryptoRngCore> QuectelPpp<RNG> {
         let address = self.resolve(self.config.host).await?;
 
         let mut socket = TcpSocket::new(self.stack, lease.tcp_rx, lease.tcp_tx);
+        socket.set_timeout(Some(Duration::from_secs(TCP_TIMEOUT_S)));
         socket
             .connect((address, self.config.port))
             .with_timeout_ms(STEP_TIMEOUT_MS)
@@ -479,6 +494,25 @@ impl<RNG: CryptoRngCore> QuectelPpp<RNG> {
                 Err(Error::Client(DriverError::Mqtt))
             }
         }
+    }
+
+    /// Publish without waiting for the PUBACK, with at most `window` publishes
+    /// (1 to 8) unanswered. An `Err` can belong to an earlier publish.
+    pub async fn publish_windowed(
+        &mut self,
+        topic: &str,
+        message: &[u8],
+        window: usize,
+    ) -> Result<(), Error<DriverError>> {
+        self.core()?
+            .publish_windowed(topic, message, window)
+            .await
+            .map_err(Error::from)
+    }
+
+    /// Wait until every [`Self::publish_windowed`] publish is answered.
+    pub async fn wait_for_publishes(&mut self) -> Result<(), Error<DriverError>> {
+        self.core()?.wait_for_publishes().await.map_err(Error::from)
     }
 
     fn core(&mut self) -> Result<&mut MqttCore<'static, Transport>, Error<DriverError>> {
@@ -566,6 +600,7 @@ impl<RNG: CryptoRngCore> MqttClient for QuectelPpp<RNG> {
 
         let lease = session::take_ota();
         let mut socket = TcpSocket::new(self.stack, lease.rx, lease.tx);
+        socket.set_timeout(Some(Duration::from_secs(TCP_TIMEOUT_S)));
         let connected = socket
             .connect((address, parsed.port))
             .with_timeout_ms(STEP_TIMEOUT_MS)

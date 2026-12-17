@@ -96,6 +96,45 @@ async fn publish_larger_than_qmt_limit() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the dockerized broker"]
+async fn windowed_publishes_all_arrive_in_order() {
+    init();
+    core!(s1, b1, sub);
+    core!(s2, b2, publ);
+
+    sub.connect(transport().await, "host-win-sub", &will("w/ws"), true)
+        .await
+        .unwrap();
+    sub.subscribe("t/host/window").await.unwrap();
+    publ.connect(transport().await, "host-win-pub", &will("w/wp"), true)
+        .await
+        .unwrap();
+
+    const COUNT: u8 = 40;
+    let receive = async {
+        for expected in 0..COUNT {
+            assert_eq!(sub.await_event(10).await, Ok(Pending::Message));
+            let message = sub.take_message().unwrap();
+            assert_eq!(message.payload.as_slice(), &[expected; 300]);
+        }
+    };
+    let send = async {
+        for n in 0..COUNT {
+            publ.publish_windowed("t/host/window", &[n; 300], 8)
+                .await
+                .unwrap();
+        }
+        publ.wait_for_publishes().await.unwrap();
+        // Nothing in flight: a plain publish still gets its own answer.
+        publ.publish("t/host/other", b"done").await.unwrap();
+    };
+    tokio::join!(receive, send);
+
+    publ.disconnect().await;
+    sub.disconnect().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the dockerized broker"]
 async fn will_is_published_on_ungraceful_disconnect() {
     init();
     core!(s1, b1, sub);

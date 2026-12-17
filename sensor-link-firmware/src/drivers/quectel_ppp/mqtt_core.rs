@@ -39,8 +39,9 @@ pub use rust_mqtt::buffer::BumpBuffer as ReceiveBuffer;
 const MAX_SUBSCRIBES: usize = 8;
 /// Incoming QoS 1/2 publications the broker may have in flight.
 const RECEIVE_MAXIMUM: usize = 4;
-/// Outgoing QoS 1 publications in flight (the trait publishes sequentially).
-const SEND_MAXIMUM: usize = 2;
+/// Outgoing QoS 1 publications in flight. The trait publishes one at a time,
+/// `publish_windowed` up to this many.
+const SEND_MAXIMUM: usize = 8;
 const MAX_SUBSCRIPTION_IDENTIFIERS: usize = 1;
 
 /// Backing storage for dynamically sized fields of received packets.
@@ -96,6 +97,8 @@ pub struct MqttCore<'c, T: embedded_io_async_07::Read + embedded_io_async_07::Wr
     /// Set when the connection failed; `take_pending` reports it exactly once.
     lost: bool,
     last_tx: monotonic_time::MonotonicInstant,
+    /// QoS 1 publishes sent and not answered yet
+    in_flight: usize,
 }
 
 impl<'c, T: embedded_io_async_07::Read + embedded_io_async_07::Write> MqttCore<'c, T> {
@@ -105,6 +108,7 @@ impl<'c, T: embedded_io_async_07::Read + embedded_io_async_07::Write> MqttCore<'
             messages: Deque::new(),
             lost: false,
             last_tx: monotonic_time::now(),
+            in_flight: 0,
         }
     }
 
@@ -174,7 +178,11 @@ impl<'c, T: embedded_io_async_07::Read + embedded_io_async_07::Write> MqttCore<'
     }
 
     /// QoS-1 publish; waits for the PUBACK.
-    pub async fn publish(&mut self, topic: &str, payload: &[u8]) -> Result<(), CoreError> {
+    async fn send_publish(
+        &mut self,
+        topic: &str,
+        payload: &[u8],
+    ) -> Result<rust_mqtt::types::PacketIdentifier, CoreError> {
         let topic = topic_name(topic)?;
         let options = PublicationOptions::new(TopicReference::Name(topic)).qos(QoS::AtLeastOnce);
         let payload = Bytes::from(payload);
@@ -184,8 +192,39 @@ impl<'c, T: embedded_io_async_07::Read + embedded_io_async_07::Write> MqttCore<'
             .await
             .map_err(|e| self.on_send_error(e))?
             .expect("QoS 1 publish always has a packet identifier");
+        self.in_flight += 1;
         self.mark_tx();
+        Ok(pid)
+    }
+
+    /// Publish and wait for the PUBACK.
+    pub async fn publish(&mut self, topic: &str, payload: &[u8]) -> Result<(), CoreError> {
+        let pid = self.send_publish(topic, payload).await?;
         self.wait_for_ack(AckKind::Puback(pid)).await
+    }
+
+    /// Publish without waiting for the PUBACK, with at most `window` publishes
+    /// unanswered. With a full window it waits for one answer first. An `Err`
+    /// can belong to an earlier publish. See [`Self::wait_for_publishes`].
+    pub async fn publish_windowed(
+        &mut self,
+        topic: &str,
+        payload: &[u8],
+        window: usize,
+    ) -> Result<(), CoreError> {
+        let window = window.clamp(1, SEND_MAXIMUM);
+        while self.in_flight >= window {
+            self.wait_for_ack(AckKind::AnyPuback).await?;
+        }
+        self.send_publish(topic, payload).await.map(|_| ())
+    }
+
+    /// Wait until every publish of [`Self::publish_windowed`] is answered.
+    pub async fn wait_for_publishes(&mut self) -> Result<(), CoreError> {
+        while self.in_flight > 0 {
+            self.wait_for_ack(AckKind::AnyPuback).await?;
+        }
+        Ok(())
     }
 
     /// Cancel-safe wait for something `handle_response`-worthy.
@@ -333,9 +372,13 @@ impl<'c, T: embedded_io_async_07::Read + embedded_io_async_07::Write> MqttCore<'
             Ok(MqttEvent::Unsuback(ack)) => {
                 AckSeen::Unsuback(ack.packet_identifier, ack.reason_code)
             }
-            Ok(MqttEvent::PublishAcknowledged(ack)) => AckSeen::Puback(ack.packet_identifier),
+            Ok(MqttEvent::PublishAcknowledged(ack)) => {
+                self.in_flight = self.in_flight.saturating_sub(1);
+                AckSeen::Puback(ack.packet_identifier)
+            }
             Ok(MqttEvent::PublishRejected(rejected)) => {
                 log::debug!("publish rejected: {:?}", rejected.reason_code);
+                self.in_flight = self.in_flight.saturating_sub(1);
                 AckSeen::Rejected
             }
             Ok(_) => AckSeen::None,
@@ -385,6 +428,7 @@ impl<'c, T: embedded_io_async_07::Read + embedded_io_async_07::Write> MqttCore<'
                     }
                 }
                 (AckKind::Puback(want), AckSeen::Puback(got)) if got == want => return Ok(()),
+                (AckKind::AnyPuback, AckSeen::Puback(_)) => return Ok(()),
                 (_, AckSeen::Rejected) => return Err(CoreError::Rejected),
                 _ => {}
             }
@@ -407,6 +451,8 @@ enum AckKind {
     Suback(rust_mqtt::types::PacketIdentifier),
     Unsuback(rust_mqtt::types::PacketIdentifier),
     Puback(rust_mqtt::types::PacketIdentifier),
+    /// The answer to any publish in flight
+    AnyPuback,
 }
 
 enum AckSeen {

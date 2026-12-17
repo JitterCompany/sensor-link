@@ -5,7 +5,7 @@ edition = "2021"
 license.workspace = true
 
 [features]
-use-std = ["critical-section", "tokio", "glob", "rustls-pemfile", "x509-parser", "embassy-time"]
+use-std = ["critical-section", "tokio", "glob", "rustls-pemfile", "x509-parser", "embassy-time/std", "embassy-time/generic-queue-16"]
 # Enables PEM (de)serialization in `utils::crypto` (pulls in alloc-backed parsing).
 alloc = ["p256/pkcs8", "elliptic-curve/pem"]
 # Use the tokio-based, manipulable test timer (set_time_offset/advance_time,
@@ -22,6 +22,10 @@ quectel-ppp = [
     "dep:embedded-io-async-07",
     "dep:heapless09",
     "dep:base64",
+    "dep:embassy-time",
+    "dep:embassy-time-driver",
+    "dep:embassy-time-queue-utils",
+    "embassy-time/tick-hz-1_000_000",
     "p256/pkcs8",
 ]
 
@@ -36,7 +40,7 @@ critical-section = { version = "1.1", features = ["std"], optional = true}
 # std hosts (provision tool, tests): supply the embassy-time driver and timer
 # queue symbols that atat's embassy-time dependency declares extern. Unix
 # linkers discard the unused references, MSVC reports them as unresolved.
-embassy-time = { version = "0.5", features = ["std", "generic-queue-8"], optional = true }
+embassy-time = { version = "0.5", optional = true }
 tokio = { version = "1.24.2", default-features = false, features = ["sync", "rt", "time", "macros"], optional = true}
 futures = { version = "0.3", default-features = false }
 rtic-time = "2.0.0"
@@ -72,6 +76,9 @@ rust-mqtt = { version = "0.5.1", default-features = false, features = ["v5", "bu
 embedded-io-async-07 = { package = "embedded-io-async", version = "0.7.0", optional = true }
 heapless09 = { package = "heapless", version = "0.9.2", default-features = false, optional = true }
 base64 = { version = "0.22.1", default-features = false, optional = true }
+# The embassy-time driver for RTIC hosts, see `quectel_ppp::time_driver`
+embassy-time-driver = { version = "0.2", optional = true }
+embassy-time-queue-utils = { version = "0.3", features = ["generic-queue-16"], optional = true }
 
 # Use fork until our changes get merged in if ever.
 [dependencies.atat]

@@ -84,7 +84,6 @@ pub(crate) struct AtEngine {
 }
 
 pub(crate) struct BringupConfig {
-    pub flow_control: bool,
     /// PDP context id used in `AT+CGDCONT` (PPP dials context 1).
     pub context_id: u8,
 }
@@ -141,6 +140,8 @@ impl AtEngine {
             power.power_on().await;
         }
         uart.resume();
+        // The module forgets AT+IFC on a power cycle, and may have rebooted on its own
+        let host_flow_control = uart.set_flow_control(false);
 
         let mut client: ATClient<'_, &mut W, AT_INGRESS_BUF_SIZE> =
             ATClient::new(tx, &AT_RES_SLOT, &mut cmd_buf[..]);
@@ -177,14 +178,8 @@ impl AtEngine {
                 .await
                 .map_err(|_| BringupError::Command)?;
 
-            if config.flow_control {
-                client
-                    .send(&general::SetFlowControl {
-                        dce_by_dte: general::FlowControl::RtsCts,
-                        dte_by_dce: general::FlowControl::RtsCts,
-                    })
-                    .await
-                    .map_err(|_| BringupError::Command)?;
+            if host_flow_control {
+                enable_flow_control(&mut client, uart).await;
             }
 
             // SIM ready; the manual advises a reboot after ~20 s of retries.
@@ -319,6 +314,7 @@ async fn negotiate_baudrate<W: Write, V: ModemPower>(
     let module = identify(client, power).await?;
     let target = module.best_baudrate(power.max_baudrate(), failed);
     if target == current {
+        log::info!(target: "quectel-ppp", "{current} baud");
         return Ok(current);
     }
     if client
@@ -332,12 +328,36 @@ async fn negotiate_baudrate<W: Write, V: ModemPower>(
     uart.set_baud_rate(target);
     delay_ms(500).await;
     if answers(client).await {
-        log::debug!(target: "quectel-ppp", "baud rate {current} -> {target}");
+        log::info!(target: "quectel-ppp", "{target} baud (was {current})");
         return Ok(target);
     }
     log::error!(target: "quectel-ppp", "no answer at {target} baud");
     let _ = failed.push(target);
     Err(BringupError::Baudrate)
+}
+
+/// Turn on RTS/CTS for this power-on only, as the AT driver does. Back to no
+/// flow control if the module stops answering.
+async fn enable_flow_control<W: Write>(
+    client: &mut ATClient<'_, &mut W, AT_INGRESS_BUF_SIZE>,
+    uart: &mut impl BaudRateControl,
+) {
+    let set = |method| general::SetFlowControl {
+        dce_by_dte: method,
+        dte_by_dce: method,
+    };
+    if let Err(err) = client.send(&set(general::FlowControl::RtsCts)).await {
+        log::warn!(target: "quectel-ppp", "AT+IFC refused: {err:?}");
+        return;
+    }
+    uart.set_flow_control(true);
+    if client.send(&general::AT).await.is_ok() {
+        log::info!(target: "quectel-ppp", "RTS/CTS flow control on");
+        return;
+    }
+    log::error!(target: "quectel-ppp", "no answer with RTS/CTS, back to no flow control");
+    uart.set_flow_control(false);
+    let _ = client.send(&set(general::FlowControl::None)).await;
 }
 
 /// The first AT after a rate change can be lost, so it is sent twice.
@@ -357,6 +377,7 @@ async fn identify<W: Write, V: ModemPower>(
         .map_err(|_| BringupError::Baudrate)?;
     let module = Module::from_model(&model.id);
     if power.accepted().contains(&module) {
+        log::info!(target: "quectel-ppp", "Module: {} ({module:?})", model.id);
         Ok(module)
     } else {
         log::error!(target: "quectel-ppp", "unexpected modem model {:?}", model.id);
@@ -595,10 +616,7 @@ mod tests {
                 &mut rx,
                 &mut NopUart,
                 &mut SimVariant,
-                &BringupConfig {
-                    flow_control: false,
-                    context_id: 1,
-                },
+                &BringupConfig { context_id: 1 },
             )
             .await
             .expect("bringup failed");

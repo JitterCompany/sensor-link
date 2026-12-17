@@ -20,7 +20,7 @@ use tokio::net::TcpStream;
 use sensor_link_firmware::{
     drivers::quectel_ppp::{
         mqtt_core::{MqttCore, Pending, ReceiveBuffer, RECEIVE_BUF_LEN},
-        tls::{BtbCryptoProvider, CipherSuite, TlsMaterial, TLS_RX_BUF_LEN, TLS_TX_BUF_LEN},
+        tls::{CipherSuite, DeviceCryptoProvider, TlsMaterial, TLS_RX_BUF_LEN, TLS_TX_BUF_LEN},
     },
     mqtt::Will,
     std_monotonic_driver,
@@ -58,7 +58,7 @@ async fn tls_transport<'b>(
     stream.set_nodelay(true).unwrap();
 
     let config = TlsConfig::new().with_server_name("localhost");
-    let provider = BtbCryptoProvider::new(material, OsRng);
+    let provider = DeviceCryptoProvider::new(material, OsRng);
     let mut tls = TlsConnection::new(FromTokio::new(stream), rx_buf, tx_buf);
     tls.open(TlsContext::new(&config, provider))
         .await
@@ -123,7 +123,7 @@ async fn handshake_fails_against_wrong_ca() {
     let mut rx = vec![0u8; TLS_RX_BUF_LEN];
     let mut tx = vec![0u8; TLS_TX_BUF_LEN];
     let config = TlsConfig::new().with_server_name("localhost");
-    let provider = BtbCryptoProvider::new(&material, OsRng);
+    let provider = DeviceCryptoProvider::new(&material, OsRng);
     let mut tls = TlsConnection::new(FromTokio::new(stream), &mut rx, &mut tx);
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(10),

@@ -15,6 +15,8 @@ pub mod mqtt_core;
 pub mod ota;
 pub mod pem;
 mod session;
+#[cfg(not(feature = "use-std"))]
+mod time_driver;
 pub mod tls;
 pub mod uart_adapter;
 
@@ -26,7 +28,7 @@ use embassy_sync::{
     channel::Channel,
 };
 use embedded_io_async::{Read, Write};
-use embedded_tls::{CryptoRngCore, TlsConfig, TlsConnection, TlsContext};
+use embedded_tls::{TlsConfig, TlsConnection, TlsContext};
 use heapless::String;
 use sensor_link_protocol::{info::VersionString, Error, MAX_FILE_CHUNK_LEN, MAX_TOPIC_LEN};
 use static_cell::StaticCell;
@@ -36,15 +38,17 @@ use crate::{
     monotonic_time::FutureTimeout,
     mqtt::{Event, FileError, MqttClient, Will},
     traits::{BaudRateControl, ErrorReport, Split, Suspend, Suspendable},
-    utils::select::{select2, Select2},
+    utils::select::{select2, select3, Select2, Select3},
 };
 
 use at_bringup::{AtEngine, BringupConfig, ModemInfo};
 use mqtt_core::MqttCore;
-use tls::{BtbCryptoProvider, CipherSuite, TlsMaterial};
+use tls::{CipherSuite, DeviceCryptoProvider, TlsMaterial};
 use uart_adapter::{PppIo, FILL_BUF_LEN};
 
 pub use crate::drivers::quectel::{Config, Credentials};
+/// The bound of the RNG the host passes to [`new`]
+pub use embedded_tls::CryptoRngCore;
 
 /// Frontend + backend, as returned by [`new`].
 pub type DriverPair<W, R, V, U, RNG> = (QuectelPpp<RNG>, QuectelPppBackend<W, R, V, U>);
@@ -70,6 +74,18 @@ pub enum DriverError {
     Tls,
     /// MQTT-level failure.
     Mqtt,
+    /// The broker refused the request, for example a publish to a topic its
+    /// ACL denies. The connection itself is fine.
+    Rejected,
+}
+
+impl From<mqtt_core::CoreError> for Error<DriverError> {
+    fn from(error: mqtt_core::CoreError) -> Self {
+        Error::Client(match error {
+            mqtt_core::CoreError::Rejected => DriverError::Rejected,
+            _ => DriverError::Mqtt,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -207,9 +223,6 @@ where
                 }
 
                 let bringup_cfg = BringupConfig {
-                    // Flow-control wiring is a board/app decision; the pins
-                    // are configured on the UART before the driver sees it.
-                    flow_control: false,
                     context_id: PPP_CONTEXT_ID,
                 };
                 let info = match engine.bringup(tx, rx, uart, power, &bringup_cfg).await {
@@ -261,9 +274,15 @@ where
             }
         };
 
-        match select2(control, net_runner.run()).await {
-            Select2::A(never) => never,
-            Select2::B(never) => never,
+        #[cfg(not(feature = "use-std"))]
+        let timers = time_driver::run();
+        #[cfg(feature = "use-std")]
+        let timers = core::future::pending::<core::convert::Infallible>();
+
+        match select3(control, net_runner.run(), timers).await {
+            Select3::A(never) => never,
+            Select3::B(never) => never,
+            Select3::C(never) => match never {},
         }
     }
 }
@@ -406,7 +425,7 @@ impl<RNG: CryptoRngCore> QuectelPpp<RNG> {
 
         let mut tls = TlsConnection::new(socket, lease.tls_rx, lease.tls_tx);
         let tls_config = TlsConfig::new().with_server_name(self.config.host);
-        let provider = BtbCryptoProvider::new(&self.material, &mut self.rng);
+        let provider = DeviceCryptoProvider::new(&self.material, &mut self.rng);
         tls.open(TlsContext::new(&tls_config, provider))
             .with_timeout_ms(STEP_TIMEOUT_MS)
             .await
@@ -494,7 +513,7 @@ impl<RNG: CryptoRngCore> MqttClient for QuectelPpp<RNG> {
         self.core()?
             .subscribe(topic.as_str())
             .await
-            .map_err(|_| Error::Client(DriverError::Mqtt))
+            .map_err(Error::from)
     }
 
     async fn unsubscribe(
@@ -504,7 +523,7 @@ impl<RNG: CryptoRngCore> MqttClient for QuectelPpp<RNG> {
         self.core()?
             .unsubscribe(topic.as_str())
             .await
-            .map_err(|_| Error::Client(DriverError::Mqtt))
+            .map_err(Error::from)
     }
 
     async fn publish(
@@ -515,7 +534,7 @@ impl<RNG: CryptoRngCore> MqttClient for QuectelPpp<RNG> {
         self.core()?
             .publish(topic.as_str(), message)
             .await
-            .map_err(|_| Error::Client(DriverError::Mqtt))
+            .map_err(Error::from)
     }
 
     async fn await_response(&mut self, timeout_s: u32) -> Result<(), Self::PollError> {

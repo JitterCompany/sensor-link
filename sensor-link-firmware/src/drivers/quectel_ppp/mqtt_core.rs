@@ -334,7 +334,10 @@ impl<'c, T: embedded_io_async_07::Read + embedded_io_async_07::Write> MqttCore<'
                 AckSeen::Unsuback(ack.packet_identifier, ack.reason_code)
             }
             Ok(MqttEvent::PublishAcknowledged(ack)) => AckSeen::Puback(ack.packet_identifier),
-            Ok(MqttEvent::PublishRejected(_)) => AckSeen::Rejected,
+            Ok(MqttEvent::PublishRejected(rejected)) => {
+                log::debug!("publish rejected: {:?}", rejected.reason_code);
+                AckSeen::Rejected
+            }
             Ok(_) => AckSeen::None,
             Err(_) => {
                 self.lost = true;

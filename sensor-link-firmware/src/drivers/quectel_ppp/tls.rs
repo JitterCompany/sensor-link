@@ -126,13 +126,13 @@ impl TlsClock for WallClock {
 
 /// [`embedded_tls::config::CryptoProvider`] wiring RNG, pinned-CA verification
 /// and client-certificate signing together.
-pub struct BtbCryptoProvider<'a, RNG> {
+pub struct DeviceCryptoProvider<'a, RNG> {
     rng: RNG,
     verifier: Verifier<'a>,
     material: &'a TlsMaterial,
 }
 
-impl<'a, RNG: CryptoRngCore> BtbCryptoProvider<'a, RNG> {
+impl<'a, RNG: CryptoRngCore> DeviceCryptoProvider<'a, RNG> {
     pub fn new(material: &'a TlsMaterial, rng: RNG) -> Self {
         Self {
             rng,
@@ -142,7 +142,7 @@ impl<'a, RNG: CryptoRngCore> BtbCryptoProvider<'a, RNG> {
     }
 }
 
-impl<RNG: CryptoRngCore> CryptoProvider for BtbCryptoProvider<'_, RNG> {
+impl<RNG: CryptoRngCore> CryptoProvider for DeviceCryptoProvider<'_, RNG> {
     type CipherSuite = CipherSuite;
     type Signature = p256::ecdsa::DerSignature;
 

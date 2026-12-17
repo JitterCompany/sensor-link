@@ -18,28 +18,26 @@ mod session;
 pub mod tls;
 pub mod uart_adapter;
 
-use core::cell::RefCell;
-use core::net::Ipv4Addr;
-use core::str::FromStr;
+use core::{cell::RefCell, net::Ipv4Addr, str::FromStr};
 
-use embassy_net::tcp::TcpSocket;
-use embassy_net::{ConfigV4, Ipv4Cidr, Stack, StackResources, StaticConfigV4};
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
-use embassy_sync::channel::Channel;
+use embassy_net::{tcp::TcpSocket, ConfigV4, Ipv4Cidr, Stack, StackResources, StaticConfigV4};
+use embassy_sync::{
+    blocking_mutex::{raw::CriticalSectionRawMutex, Mutex as BlockingMutex},
+    channel::Channel,
+};
 use embedded_io_async::{Read, Write};
-use embedded_tls::{TlsConfig, TlsConnection, TlsContext};
+use embedded_tls::{CryptoRngCore, TlsConfig, TlsConnection, TlsContext};
 use heapless::String;
-use embedded_tls::CryptoRngCore;
-use sensor_link_protocol::info::VersionString;
-use sensor_link_protocol::{Error, MAX_FILE_CHUNK_LEN, MAX_TOPIC_LEN};
+use sensor_link_protocol::{info::VersionString, Error, MAX_FILE_CHUNK_LEN, MAX_TOPIC_LEN};
 use static_cell::StaticCell;
 
-use crate::drivers::quectel::variant::ModemVariant;
-use crate::monotonic_time::FutureTimeout;
-use crate::mqtt::{Event, FileError, MqttClient, Will};
-use crate::traits::{BaudRateControl, ErrorReport, Split, Suspend, Suspendable};
-use crate::utils::select::{select2, Select2};
+use crate::{
+    drivers::quectel::power::ModemPower,
+    monotonic_time::FutureTimeout,
+    mqtt::{Event, FileError, MqttClient, Will},
+    traits::{BaudRateControl, ErrorReport, Split, Suspend, Suspendable},
+    utils::select::{select2, Select2},
+};
 
 use at_bringup::{AtEngine, BringupConfig, ModemInfo};
 use mqtt_core::MqttCore;
@@ -114,7 +112,7 @@ pub fn new<W, R, V, U, RNG>(
 where
     W: Write,
     R: Read + ErrorReport + Suspendable,
-    V: ModemVariant,
+    V: ModemPower,
     U: Suspend + BaudRateControl,
     RNG: CryptoRngCore,
 {
@@ -179,7 +177,7 @@ impl<W, R, V, U> QuectelPppBackend<W, R, V, U>
 where
     W: Write,
     R: Read + ErrorReport + Suspendable,
-    V: ModemVariant,
+    V: ModemPower,
     U: Suspend + BaudRateControl,
 {
     /// Drives the modem link; never returns. Spawn as its own task.

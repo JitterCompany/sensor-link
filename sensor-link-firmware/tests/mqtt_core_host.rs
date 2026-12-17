@@ -10,9 +10,11 @@ use embedded_io_adapters::tokio_1::FromTokio;
 use heapless::{String as HString, Vec as HVec};
 use tokio::net::TcpStream;
 
-use sensor_link_firmware::drivers::quectel_ppp::mqtt_core::{MqttCore, Pending, RECEIVE_BUF_LEN};
-use sensor_link_firmware::mqtt::Will;
-use sensor_link_firmware::std_monotonic_driver;
+use sensor_link_firmware::{
+    drivers::quectel_ppp::mqtt_core::{MqttCore, Pending, RECEIVE_BUF_LEN},
+    mqtt::Will,
+    std_monotonic_driver,
+};
 
 const BROKER: &str = "127.0.0.1:18884";
 
@@ -44,7 +46,9 @@ macro_rules! core {
     };
 }
 
-fn rust_mqtt_bump(storage: &mut [u8]) -> sensor_link_firmware::drivers::quectel_ppp::mqtt_core::ReceiveBuffer<'_> {
+fn rust_mqtt_bump(
+    storage: &mut [u8],
+) -> sensor_link_firmware::drivers::quectel_ppp::mqtt_core::ReceiveBuffer<'_> {
     sensor_link_firmware::drivers::quectel_ppp::mqtt_core::ReceiveBuffer::new(storage)
 }
 
@@ -158,7 +162,9 @@ async fn cancellation_chaos_preserves_stream() {
             .unwrap();
         for i in 0..N {
             let mut payload = HVec::<u8, 16>::new();
-            payload.extend_from_slice(&(i as u32).to_le_bytes()).unwrap();
+            payload
+                .extend_from_slice(&(i as u32).to_le_bytes())
+                .unwrap();
             publ.publish("t/chaos", &payload).await.unwrap();
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }

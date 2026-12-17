@@ -12,8 +12,10 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use super::mqtt_core::{ReceiveBuffer, RECEIVE_BUF_LEN};
-use super::tls::{TLS_RX_BUF_LEN, TLS_TX_BUF_LEN};
+use super::{
+    mqtt_core::{ReceiveBuffer, RECEIVE_BUF_LEN},
+    tls::{TLS_RX_BUF_LEN, TLS_TX_BUF_LEN},
+};
 
 pub(crate) const TCP_RX_LEN: usize = 4096;
 pub(crate) const TCP_TX_LEN: usize = 2048;

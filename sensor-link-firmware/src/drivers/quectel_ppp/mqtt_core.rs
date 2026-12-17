@@ -10,19 +10,25 @@
 use core::num::NonZero;
 
 use heapless::Deque;
-use rust_mqtt::Bytes;
-use rust_mqtt::buffer::BumpBuffer;
-use rust_mqtt::client::event::Event as MqttEvent;
-use rust_mqtt::client::options::{
-    ConnectOptions, DisconnectOptions, PublicationOptions, SubscriptionOptions, TopicReference,
-    WillOptions,
+use rust_mqtt::{
+    buffer::BumpBuffer,
+    client::{
+        event::Event as MqttEvent,
+        options::{
+            ConnectOptions, DisconnectOptions, PublicationOptions, SubscriptionOptions,
+            TopicReference, WillOptions,
+        },
+        Client, MqttError,
+    },
+    config::KeepAlive,
+    types::{MqttString, QoS, TopicFilter, TopicName},
+    Bytes,
 };
-use rust_mqtt::client::{Client, MqttError};
-use rust_mqtt::config::KeepAlive;
-use rust_mqtt::types::{MqttString, QoS, TopicFilter, TopicName};
 
-use crate::monotonic_time::{self, FutureTimeout};
-use crate::mqtt::{Message, Will};
+use crate::{
+    monotonic_time::{self, FutureTimeout},
+    mqtt::{Message, Will},
+};
 use sensor_link_protocol::{MAX_MESSAGE_LEN, MAX_TOPIC_LEN};
 
 /// Storage for received-packet fields; construct with `ReceiveBuffer::new`
@@ -257,7 +263,10 @@ impl<'c, T: embedded_io_async_07::Read + embedded_io_async_07::Write> MqttCore<'
     /// drained when polling resumes.
     pub async fn maybe_ping(&mut self) -> Result<(), CoreError> {
         if self.last_tx.elapsed_us() / 1_000_000 >= PING_AFTER_S {
-            self.client.ping().await.map_err(|e| self.on_send_error(e))?;
+            self.client
+                .ping()
+                .await
+                .map_err(|e| self.on_send_error(e))?;
             self.mark_tx();
         }
         Ok(())
@@ -301,7 +310,10 @@ impl<'c, T: embedded_io_async_07::Read + embedded_io_async_07::Write> MqttCore<'
                     topic: heapless::String::new(),
                     payload: heapless::Vec::new(),
                 };
-                let topic_ok = message.topic.push_str(publish.topic.as_ref().as_str()).is_ok();
+                let topic_ok = message
+                    .topic
+                    .push_str(publish.topic.as_ref().as_str())
+                    .is_ok();
                 let payload_ok = message
                     .payload
                     .extend_from_slice(publish.message.as_ref())
@@ -396,8 +408,14 @@ enum AckKind {
 
 enum AckSeen {
     None,
-    Suback(rust_mqtt::types::PacketIdentifier, rust_mqtt::types::ReasonCode),
-    Unsuback(rust_mqtt::types::PacketIdentifier, rust_mqtt::types::ReasonCode),
+    Suback(
+        rust_mqtt::types::PacketIdentifier,
+        rust_mqtt::types::ReasonCode,
+    ),
+    Unsuback(
+        rust_mqtt::types::PacketIdentifier,
+        rust_mqtt::types::ReasonCode,
+    ),
     Puback(rust_mqtt::types::PacketIdentifier),
     Rejected,
 }

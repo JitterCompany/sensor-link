@@ -1,24 +1,33 @@
 //! AT-command bring-up for the PPP driver.
 //!
-//! Reuses the command definitions and modem-variant power sequencing of the
+//! Reuses the command definitions, module detection and power sequencing of the
 //! AT driver ([`crate::drivers::quectel`]) with its own, much smaller atat
 //! resources: the AT phase here is a short sequential dialogue (power, baud,
 //! SIM, APN, registration) that ends with `ATD*99#`, after which the UART
 //! belongs to PPP.
 
-use atat::asynch::AtatClient;
-use atat::{AtatIngress, DefaultDigester, Ingress, ResponseSlot, UrcChannel, UrcSubscription};
+use atat::{
+    asynch::AtatClient, AtatIngress, DefaultDigester, Ingress, ResponseSlot, UrcChannel,
+    UrcSubscription,
+};
 use embedded_io_async::{Read, Write};
 use sensor_link_protocol::info::VersionString;
 use static_cell::StaticCell;
 
-use crate::drivers::quectel::apn;
-use crate::drivers::quectel::commands::{general, packetdomain, Urc};
-use crate::drivers::quectel::variant::ModemVariant;
-use crate::drivers::ATClient;
-use crate::monotonic_time::{delay_ms, now, FutureTimeout};
-use crate::traits::{BaudRateControl, Suspend};
-use crate::utils::select::{select2, Select2};
+use crate::{
+    drivers::{
+        quectel::{
+            apn,
+            commands::{general, packetdomain, Urc},
+            module::{self, Module},
+            power::ModemPower,
+        },
+        ATClient,
+    },
+    monotonic_time::{delay_ms, now, FutureTimeout},
+    traits::{BaudRateControl, Suspend},
+    utils::select::{select2, Select2},
+};
 
 /// Longest AT response line during bring-up (no payload-carrying commands).
 pub(crate) const AT_INGRESS_BUF_SIZE: usize = 512;
@@ -26,7 +35,6 @@ const AT_CMD_BUF_SIZE: usize = 128;
 const AT_URC_CAPACITY: usize = 2;
 const AT_URC_SUBSCRIBERS: usize = 1;
 
-const DEFAULT_BAUDRATE: u32 = 115_200;
 /// Registration wait: matches the AT driver's CREG(90 s) + CEREG(60 s) budget.
 const CREG_RETRIES: u32 = 90;
 const CEREG_RETRIES: u32 = 60;
@@ -71,6 +79,8 @@ pub(crate) struct AtEngine {
     urc_subscription: UrcSubscription<'static, Urc, AT_URC_CAPACITY, AT_URC_SUBSCRIBERS>,
     cmd_buf: &'static mut [u8; AT_CMD_BUF_SIZE],
     baudrate_determined: Option<u32>,
+    /// Rates the module did not answer at after a switch. Not tried again.
+    failed_baudrates: heapless::Vec<u32, 3>,
 }
 
 pub(crate) struct BringupConfig {
@@ -92,6 +102,7 @@ impl AtEngine {
             urc_subscription: AT_URC_CHANNEL.subscribe().unwrap(),
             cmd_buf: AT_CMD_BUF.init([0; AT_CMD_BUF_SIZE]),
             baudrate_determined: None,
+            failed_baudrates: heapless::Vec::new(),
         }
     }
 
@@ -112,7 +123,7 @@ impl AtEngine {
     where
         W: Write,
         R: Read,
-        V: ModemVariant,
+        V: ModemPower,
         U: Suspend + BaudRateControl,
     {
         let Self {
@@ -120,16 +131,13 @@ impl AtEngine {
             urc_subscription,
             cmd_buf,
             baudrate_determined,
+            failed_baudrates,
         } = self;
 
         // Power on before the sequence: the RDY URC needs the pump running.
         let was_off = !power.is_powered();
         if was_off {
             log::debug!(target: "quectel-ppp", "powering on modem");
-            if !V::PERSIST_BAUDRATE {
-                *baudrate_determined = None;
-                uart.set_baud_rate(DEFAULT_BAUDRATE);
-            }
             power.power_on().await;
         }
         uart.resume();
@@ -153,21 +161,16 @@ impl AtEngine {
                 }
             }
 
-            let target = V::TARGET_BAUDRATE.unwrap_or(DEFAULT_BAUDRATE);
-            match *baudrate_determined {
-                Some(rate) => {
-                    uart.set_baud_rate(rate);
-                    delay_ms(1).await;
-                    let _ = client.send(&general::AT).await;
-                    if client.send(&general::AT).await.is_err() {
-                        return Err(BringupError::Baudrate);
-                    }
-                }
-                None => {
-                    negotiate_baudrate::<_, V>(&mut client, uart, target).await?;
-                    *baudrate_determined = Some(target);
-                }
-            }
+            let rate = negotiate_baudrate(
+                &mut client,
+                uart,
+                power,
+                *baudrate_determined,
+                failed_baudrates,
+            )
+            .await;
+            *baudrate_determined = rate.ok();
+            rate?;
 
             client
                 .send(&general::ATE { value: 0 })
@@ -177,8 +180,8 @@ impl AtEngine {
             if config.flow_control {
                 client
                     .send(&general::SetFlowControl {
-                        dce_by_dte: 2,
-                        dte_by_dce: 2,
+                        dce_by_dte: general::FlowControl::RtsCts,
+                        dte_by_dce: general::FlowControl::RtsCts,
                     })
                     .await
                     .map_err(|_| BringupError::Command)?;
@@ -248,7 +251,9 @@ impl AtEngine {
         R: Read,
     {
         escape_to_command_mode(tx).await;
-        let Self { ingress, cmd_buf, .. } = self;
+        let Self {
+            ingress, cmd_buf, ..
+        } = self;
         let mut client: ATClient<'_, &mut W, AT_INGRESS_BUF_SIZE> =
             ATClient::new(tx, &AT_RES_SLOT, &mut cmd_buf[..]);
         let sequence = async {
@@ -288,53 +293,71 @@ async fn pump<R: Read>(
     }
 }
 
-async fn negotiate_baudrate<W: Write, V: ModemVariant>(
+/// Finds the rate the module answers at, checks that the host accepts the
+/// module, and switches to the fastest rate both support. Nothing is stored in
+/// the module. Returns the rate in use.
+async fn negotiate_baudrate<W: Write, V: ModemPower>(
     client: &mut ATClient<'_, &mut W, AT_INGRESS_BUF_SIZE>,
     uart: &mut impl BaudRateControl,
-    target: u32,
-) -> Result<(), BringupError> {
-    uart.set_baud_rate(target);
-    delay_ms(1).await;
-    let _ = client.send(&general::AT).await;
-    if client.send(&general::AT).await.is_ok() {
-        return verify_model::<_, V>(client).await;
+    power: &V,
+    last: Option<u32>,
+    failed: &mut heapless::Vec<u32, 3>,
+) -> Result<u32, BringupError> {
+    let mut current = None;
+    for rate in module::probe_rates(last) {
+        uart.set_baud_rate(rate);
+        if answers(client).await {
+            current = Some(rate);
+            break;
+        }
     }
-
-    uart.set_baud_rate(DEFAULT_BAUDRATE);
-    delay_ms(1).await;
-    let _ = client.send(&general::AT).await;
-    if client.send(&general::AT).await.is_err() {
+    let Some(current) = current else {
+        log::error!(target: "quectel-ppp", "AT failed at every baud rate");
         return Err(BringupError::Baudrate);
-    }
+    };
 
+    let module = identify(client, power).await?;
+    let target = module.best_baudrate(power.max_baudrate(), failed);
+    if target == current {
+        return Ok(current);
+    }
     if client
         .send(&general::SetBaudRate { rate: target })
         .await
-        .is_ok()
+        .is_err()
     {
-        uart.set_baud_rate(target);
+        let _ = failed.push(target);
+        return Ok(current);
     }
+    uart.set_baud_rate(target);
     delay_ms(500).await;
-    let _ = client.send(&general::AT).await;
-    if client.send(&general::AT).await.is_err() {
-        return Err(BringupError::Baudrate);
+    if answers(client).await {
+        log::debug!(target: "quectel-ppp", "baud rate {current} -> {target}");
+        return Ok(target);
     }
-    verify_model::<_, V>(client).await
+    log::error!(target: "quectel-ppp", "no answer at {target} baud");
+    let _ = failed.push(target);
+    Err(BringupError::Baudrate)
 }
 
-async fn verify_model<W: Write, V: ModemVariant>(
+/// The first AT after a rate change can be lost, so it is sent twice.
+async fn answers<W: Write>(client: &mut ATClient<'_, &mut W, AT_INGRESS_BUF_SIZE>) -> bool {
+    delay_ms(1).await;
+    let _ = client.send(&general::AT).await;
+    client.send(&general::AT).await.is_ok()
+}
+
+async fn identify<W: Write, V: ModemPower>(
     client: &mut ATClient<'_, &mut W, AT_INGRESS_BUF_SIZE>,
-) -> Result<(), BringupError> {
+    power: &V,
+) -> Result<Module, BringupError> {
     let model = client
         .send(&general::GetModelId)
         .await
         .map_err(|_| BringupError::Baudrate)?;
-    let matches = model
-        .id
-        .get(..V::MODEL_PREFIX.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(V::MODEL_PREFIX));
-    if matches {
-        Ok(())
+    let module = Module::from_model(&model.id);
+    if power.accepted().contains(&module) {
+        Ok(module)
     } else {
         log::error!(target: "quectel-ppp", "unexpected modem model {:?}", model.id);
         Err(BringupError::Baudrate)
@@ -423,11 +446,11 @@ fn into_version_string(id: &str) -> VersionString {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traits::{BaudRateControl, Suspend};
-    use std::cell::RefCell;
-    use std::collections::VecDeque;
-    use std::rc::Rc;
-    use std::vec::Vec;
+    use crate::{
+        drivers::quectel::DEFAULT_BAUDRATE,
+        traits::{BaudRateControl, Suspend},
+    };
+    use std::{cell::RefCell, collections::VecDeque, rc::Rc, vec::Vec};
 
     struct SimState {
         /// (expected write prefix, canned response bytes)
@@ -506,10 +529,13 @@ mod tests {
     }
 
     struct SimVariant;
-    impl ModemVariant for SimVariant {
-        const MODEL_PREFIX: &'static str = "eg915";
-        const TARGET_BAUDRATE: Option<u32> = None;
-        const PERSIST_BAUDRATE: bool = true;
+    impl ModemPower for SimVariant {
+        fn accepted(&self) -> &'static [Module] {
+            &[Module::Eg915n]
+        }
+        fn max_baudrate(&self) -> u32 {
+            DEFAULT_BAUDRATE
+        }
         fn is_powered(&mut self) -> bool {
             true
         }
@@ -557,7 +583,10 @@ mod tests {
             ("AT+CGMM\r", b"\r\nEG915NEUAC\r\n\r\nOK\r\n"),
             ("AT+CGMR\r", b"\r\nEG915NEUACR03A03M08\r\n\r\nOK\r\n"),
             // PPP bytes right after CONNECT must not confuse the dial.
-            ("ATD*99#\r", b"\r\nCONNECT 150000000\r\n\x7e\xff\x7d\x23\xc0\x21"),
+            (
+                "ATD*99#\r",
+                b"\r\nCONNECT 150000000\r\n\x7e\xff\x7d\x23\xc0\x21",
+            ),
         ]);
         let (mut tx, mut rx) = (sim.clone(), sim.clone());
         let info = engine
@@ -593,7 +622,10 @@ mod tests {
         let dial_fut = dial(&mut tx, &mut rx);
         let feeder = async {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            sim.0.borrow_mut().rx_queue.extend(b"ECT\r\n".iter().copied());
+            sim.0
+                .borrow_mut()
+                .rx_queue
+                .extend(b"ECT\r\n".iter().copied());
         };
         let (result, ()) = tokio::join!(dial_fut, feeder);
         assert_eq!(result, Ok(()));

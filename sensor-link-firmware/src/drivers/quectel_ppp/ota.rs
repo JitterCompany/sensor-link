@@ -220,9 +220,7 @@ impl<T: Read + Write> HttpBody<T> {
                             }
                             Ok(Step::Continue)
                         }
-                        None if self.len == self.buf.len() && self.pos == 0 => {
-                            Err(OtaError::Http)
-                        }
+                        None if self.len == self.buf.len() && self.pos == 0 => Err(OtaError::Http),
                         None => self.refill_partial().await,
                     }
                 }
@@ -398,7 +396,10 @@ mod tests {
     #[test]
     fn url_parsing() {
         let u = parse_url("http://fw.example.com/dist/app.b64").unwrap();
-        assert_eq!((u.host, u.port, u.path), ("fw.example.com", 80, "/dist/app.b64"));
+        assert_eq!(
+            (u.host, u.port, u.path),
+            ("fw.example.com", 80, "/dist/app.b64")
+        );
         let u = parse_url("http://10.0.0.1:8080/f").unwrap();
         assert_eq!((u.host, u.port, u.path), ("10.0.0.1", 8080, "/f"));
         let u = parse_url("http://host.example").unwrap();

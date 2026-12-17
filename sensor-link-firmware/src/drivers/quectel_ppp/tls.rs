@@ -5,14 +5,14 @@
 //! verified against the pinned project CA (rustpki), and the client
 //! authenticates with its P-256 key — which never leaves the MCU.
 
-use embedded_tls::pki::CertVerifier;
 use embedded_tls::{
-    Aes128GcmSha256, Certificate, CryptoProvider, CryptoRngCore, SignatureScheme, TlsClock,
-    TlsError, TlsVerifier,
+    pki::CertVerifier, Aes128GcmSha256, Certificate, CryptoProvider, CryptoRngCore,
+    SignatureScheme, TlsClock, TlsError, TlsVerifier,
 };
-use p256::ecdsa::signature::SignerMut;
-use p256::ecdsa::SigningKey;
-use p256::SecretKey;
+use p256::{
+    ecdsa::{signature::SignerMut, SigningKey},
+    SecretKey,
+};
 
 use super::pem::{self, PemError, PemLabel, MAX_DER_LEN};
 use crate::drivers::time;
@@ -150,15 +150,11 @@ impl<RNG: CryptoRngCore> CryptoProvider for BtbCryptoProvider<'_, RNG> {
         &mut self.rng
     }
 
-    fn verifier(
-        &mut self,
-    ) -> Result<&mut impl TlsVerifier<Self::CipherSuite>, TlsError> {
+    fn verifier(&mut self) -> Result<&mut impl TlsVerifier<Self::CipherSuite>, TlsError> {
         Ok(&mut self.verifier)
     }
 
-    fn signer(
-        &mut self,
-    ) -> Result<(impl SignerMut<Self::Signature>, SignatureScheme), TlsError> {
+    fn signer(&mut self) -> Result<(impl SignerMut<Self::Signature>, SignatureScheme), TlsError> {
         let key = self.material.signing_key()?;
         Ok((key, SignatureScheme::EcdsaSecp256r1Sha256))
     }

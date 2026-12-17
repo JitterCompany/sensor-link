@@ -92,11 +92,7 @@ where
     async fn fill_buf(&mut self) -> Result<&[u8], Self::Error> {
         if self.pos == self.cap {
             self.pos = 0;
-            self.cap = self
-                .rx
-                .read(self.buf)
-                .await
-                .map_err(PppIoError::Read)?;
+            self.cap = self.rx.read(self.buf).await.map_err(PppIoError::Read)?;
         }
         Ok(&self.buf[self.pos..self.cap])
     }

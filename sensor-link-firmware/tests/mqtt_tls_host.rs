@@ -17,14 +17,14 @@ use heapless::String as HString;
 use rand_core::OsRng;
 use tokio::net::TcpStream;
 
-use sensor_link_firmware::drivers::quectel_ppp::mqtt_core::{
-    MqttCore, Pending, ReceiveBuffer, RECEIVE_BUF_LEN,
+use sensor_link_firmware::{
+    drivers::quectel_ppp::{
+        mqtt_core::{MqttCore, Pending, ReceiveBuffer, RECEIVE_BUF_LEN},
+        tls::{BtbCryptoProvider, CipherSuite, TlsMaterial, TLS_RX_BUF_LEN, TLS_TX_BUF_LEN},
+    },
+    mqtt::Will,
+    std_monotonic_driver,
 };
-use sensor_link_firmware::drivers::quectel_ppp::tls::{
-    BtbCryptoProvider, CipherSuite, TlsMaterial, TLS_RX_BUF_LEN, TLS_TX_BUF_LEN,
-};
-use sensor_link_firmware::mqtt::Will;
-use sensor_link_firmware::std_monotonic_driver;
 
 const BROKER: &str = "127.0.0.1:18885";
 
@@ -35,8 +35,9 @@ fn cert_dir() -> std::path::PathBuf {
 fn material() -> TlsMaterial {
     let dir = cert_dir();
     let read = |name: &str| {
-        std::fs::read(dir.join(name))
-            .unwrap_or_else(|_| panic!("{name} missing — run tests/scripts/host-mqtt-tls-broker.sh start"))
+        std::fs::read(dir.join(name)).unwrap_or_else(|_| {
+            panic!("{name} missing — run tests/scripts/host-mqtt-tls-broker.sh start")
+        })
     };
     TlsMaterial::from_pem(&read("ca.pem"), &read("client.crt"), &read("client.key")).unwrap()
 }

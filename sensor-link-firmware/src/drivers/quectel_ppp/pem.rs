@@ -5,8 +5,7 @@
 //! needs is supported: a single block per input, labels for certificates and
 //! EC/PKCS#8 private keys.
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
+use base64::{engine::general_purpose::STANDARD, Engine};
 
 /// Largest DER object we ever decode (cert ≤ 1024 B PEM in flash → DER is
 /// smaller; CA certs are of the same order).

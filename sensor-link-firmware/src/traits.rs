@@ -102,6 +102,18 @@ pub trait MutU32: U32 {
 pub trait BaudRateControl {
     fn set_baud_rate(&mut self, baud_rate: u32);
     fn get_baud_rate(&self) -> u32;
+
+    /// Turn RTS/CTS hardware flow control on or off. Returns false, and changes
+    /// nothing, on a UART without flow control pins.
+    ///
+    /// A host that returns true must also guarantee:
+    /// - On: a write fails after a bounded time while CTS stays deasserted. Callers
+    ///   such as the atat client put no timeout on writes.
+    /// - Off: RTS stays asserted, so a module that still has flow control on keeps
+    ///   sending. CTS is ignored.
+    fn set_flow_control(&mut self, _on: bool) -> bool {
+        false
+    }
 }
 
 // blanket impl for  &mut T: BaudRateControl
@@ -114,6 +126,11 @@ impl<T: BaudRateControl> BaudRateControl for &mut T {
     #[inline]
     fn get_baud_rate(&self) -> u32 {
         T::get_baud_rate(self)
+    }
+
+    #[inline]
+    fn set_flow_control(&mut self, on: bool) -> bool {
+        T::set_flow_control(self, on)
     }
 }
 

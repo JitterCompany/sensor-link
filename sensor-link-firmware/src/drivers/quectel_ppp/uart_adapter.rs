@@ -91,8 +91,11 @@ where
 {
     async fn fill_buf(&mut self) -> Result<&[u8], Self::Error> {
         if self.pos == self.cap {
+            // The PPP runner cancels this future to send a packet. Change `pos` and
+            // `cap` only after the read, or a cancelled read replays the old bytes.
+            let read = self.rx.read(self.buf).await.map_err(PppIoError::Read)?;
             self.pos = 0;
-            self.cap = self.rx.read(self.buf).await.map_err(PppIoError::Read)?;
+            self.cap = read;
         }
         Ok(&self.buf[self.pos..self.cap])
     }
@@ -122,8 +125,11 @@ mod tests {
     use embedded_io_async_07::{BufRead, Write};
 
     /// 0.6 reader yielding scripted chunks, then EOF.
+    #[derive(Default)]
     struct ScriptedRx {
         chunks: std::vec::Vec<std::vec::Vec<u8>>,
+        /// The next read is pending once before it returns its chunk.
+        pending_once: bool,
     }
 
     impl embedded_io_async::ErrorType for ScriptedRx {
@@ -131,6 +137,9 @@ mod tests {
     }
     impl embedded_io_async::Read for ScriptedRx {
         async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+            if core::mem::take(&mut self.pending_once) {
+                tokio::task::yield_now().await;
+            }
             if self.chunks.is_empty() {
                 return Ok(0);
             }
@@ -170,6 +179,7 @@ mod tests {
     async fn buffers_and_consumes_across_chunks() {
         let rx = ScriptedRx {
             chunks: vec![b"hello ".to_vec(), b"world".to_vec()],
+            ..Default::default()
         };
         let mut buf = [0u8; 8];
         let mut io = PppIo::new(rx, RecordingTx::default(), &mut buf);
@@ -189,8 +199,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_read_does_not_replay_old_bytes() {
+        let rx = ScriptedRx {
+            chunks: vec![b"hello ".to_vec(), b"world".to_vec()],
+            ..Default::default()
+        };
+        let mut buf = [0u8; 8];
+        let mut io = PppIo::new(rx, RecordingTx::default(), &mut buf);
+
+        assert_eq!(io.fill_buf().await.unwrap(), b"hello ");
+        io.consume(6);
+
+        io.rx.pending_once = true;
+        tokio::select! {
+            biased;
+            _ = io.fill_buf() => panic!("the read must be pending"),
+            _ = core::future::ready(()) => {}
+        }
+
+        assert_eq!(io.fill_buf().await.unwrap(), b"world");
+    }
+
+    #[tokio::test]
     async fn write_passthrough_reports_short_writes() {
-        let rx = ScriptedRx { chunks: vec![] };
+        let rx = ScriptedRx::default();
         let mut buf = [0u8; 8];
         let mut io = PppIo::new(rx, RecordingTx::default(), &mut buf);
 

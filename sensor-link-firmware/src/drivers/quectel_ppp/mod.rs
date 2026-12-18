@@ -427,6 +427,9 @@ impl<RNG: CryptoRngCore> QuectelPpp<RNG> {
 
         let mut socket = TcpSocket::new(self.stack, lease.tcp_rx, lease.tcp_tx);
         socket.set_timeout(Some(Duration::from_secs(TCP_TIMEOUT_S)));
+        // Every MQTT packet is flushed as a whole. Nagle would hold back the last
+        // segment of a packet until the broker's delayed ACK.
+        socket.set_nagle_enabled(false);
         socket
             .connect((address, self.config.port))
             .with_timeout_ms(STEP_TIMEOUT_MS)

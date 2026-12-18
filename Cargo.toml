@@ -42,3 +42,9 @@ strum = { version = "0.27.1", features = ["derive"] }
 task-supervisor = { path = "server/task-supervisor" }
 thiserror = "2"
 utoipa = { version = "5.4.0", features = ["chrono"] }
+
+# quectel-ppp needs atat on embassy-time 0.5: embassy-net 0.9 pulls it in, and
+# only one embassy-time-driver can be linked. Until the fork has that branch:
+# a checkout of the pinned rev next to this repo, with embassy-time set to 0.5.
+[patch."https://github.com/JitterCompany/atat.git"]
+atat = { path = "../atat/atat" }

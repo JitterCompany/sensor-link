@@ -70,7 +70,11 @@ class Bridge:
         pending = b""
         self.sock.settimeout(None)
         while True:
-            data = self.sock.recv(4096)
+            try:
+                data = self.sock.recv(4096)
+            except OSError:
+                # close() ends the connection while this thread waits for data
+                data = b""
             if not data:
                 self.lines.put(None)
                 return

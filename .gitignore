@@ -2,3 +2,4 @@
 Cargo.lock
 # Firmware images pin their dependencies.
 !factory-test/modem-test/Cargo.lock
+!bench/modem-throughput/firmware/Cargo.lock

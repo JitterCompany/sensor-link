@@ -1,0 +1,10 @@
+[target.thumbv7em-none-eabihf]
+rustflags = [
+  # Needed as long as an address in memory.x is not aligned to 0x10000. See
+  # https://github.com/rust-embedded/cortex-m-quickstart/pull/95
+  "-C", "link-arg=--nmagic",
+  "-C", "link-arg=-Tlink.x",
+]
+
+[build]
+target = "thumbv7em-none-eabihf"

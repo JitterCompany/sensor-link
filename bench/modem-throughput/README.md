@@ -58,7 +58,7 @@ other results.
    scripts/report.py device.log --server server.log
    ```
 
-A full list takes about 65 minutes and can use 350 MB of mobile data.
+A full list takes about 65 minutes and uses about 240 MB of mobile data.
 
 | Variable | Default | |
 |---|---|---|
@@ -71,31 +71,53 @@ A full list takes about 65 minutes and can use 350 MB of mobile data.
 
 These are read at build time.
 
-## First results
+## Results
 
-EG915N at 1000000 baud on LTE Cat 1 bis, good signal (RSRP -80 dBm). One run of 4 to 16 s
-per line, so read these as an indication. The server counted the same bytes in each run.
+EG915N at 1000000 baud on LTE Cat 1 bis, RSRP -78 to -98 dBm. Median of three runs of
+30 s. The server counted the same bytes in each run, all with the right content.
 
-| Upload | kB/s |
-|---|---:|
-| Raw TCP over PPP, send buffer of 16 KB or more | 87 |
-| The same with TLS | 85 |
-| HTTP, one long request | 86 |
-| HTTP, a request per 100 / 10 / 1 KB | 81 / 51 / 11 |
-| MQTT QoS 0, 4 KB messages | 85 |
-| MQTT QoS 1, 16 KB messages, 4 in flight | 78 |
-| MQTT QoS 1, 1 KB messages, 64 / 16 / 4 / 1 in flight | 75 / 58 / 32 / 11 |
-| HTTPS, one long request over the TLS stack in the modem | 90 |
-| MQTT client in the modem, 1 KB messages, 1 or 5 in flight | 9 |
-| MQTT client in the modem, 4 KB messages | 28 |
+Over PPP, with the TCP stack in the firmware:
+
+| Upload | Plain, kB/s | TLS, kB/s |
+|---|---:|---:|
+| Raw TCP, send buffer of 16 KB or more | 87 | 86 |
+| Raw TCP, send buffer of 8 / 4 KB | 66 / 38 | |
+| HTTP, one long request | 87 | 86 |
+| HTTP, a request per 100 / 10 / 1 KB | 81 / 50 / 11 | 74 / 41 / 11 |
+| MQTT QoS 0, 4 KB messages | 86 | 86 |
+| MQTT QoS 1, 16 KB messages, 4 in flight | 79 | |
+| MQTT QoS 1, 4 KB messages, 16 in flight | 78 | 85 |
+| MQTT QoS 1, 1 KB messages, 16 in flight | 59 | 82 |
+| MQTT QoS 1, 1 KB messages, 64 / 4 / 1 in flight | 76 / 32 / 11 | |
+
+Download is 84 kB/s, raw and over HTTP.
+
+With the stack in the modem:
+
+| Upload | Plain, kB/s | TLS, kB/s |
+|---|---:|---:|
+| HTTP, one long request, transparent connection | 67 | 96 |
+| MQTT QoS 1, 4 KB messages, 16 in flight, transparent connection | 51 | 68 |
+| HTTP client in the modem, a request per 100 / 10 KB | 78 / 28 | |
+| MQTT client in the modem, 1 KB messages, 1 or 5 in flight | 9 | |
+| MQTT client in the modem, 4 KB messages | 28 | |
 
 What limits it:
 
-- With enough data in flight, the modem does. The UART never waits for the firmware: 90%
-  of the time it sends, and 10% the modem holds it with CTS. At 921600 baud the split is
-  the same.
+- Over PPP with enough data in flight, the modem does. The UART never waits for the
+  firmware: 90% of the time it sends, and 10% the modem holds it with CTS. At 921600 baud
+  the split is the same.
 - With little data in flight, the round trip of about 90 ms does.
+- The TLS stack in the modem takes data as fast as the UART can send it: 96% in use.
 - The MQTT client in the modem takes one message per round trip, whatever is in flight.
+
+Not explained:
+
+- Plain connections over the stack in the modem are slower than TLS ones. Small packets
+  could be the reason (`AT+QICFG="transpktsize"`), but that is not tested.
+- MQTT QoS 1 over PPP is slower without TLS than with it.
+- One of the 33 runs with the stack in the modem stood still: `tcp-mqtt1-4k-w16` stopped
+  after 5 s and did not recover in 85 s. None of the 87 runs over PPP did that.
 
 ## The result lines
 

@@ -9,16 +9,14 @@ pub fn convert_ms_to_utc_datetime(timestamp_ms: i64) -> DateTime<Utc> {
 
 #[inline]
 pub fn datetime_from_millis(millis: i64) -> anyhow::Result<DateTime<Utc>> {
-    let ts_secs = millis / 1000;
-    let ts_ns = ((millis % 1000) as u32) * 1_000_000;
-    DateTime::from_timestamp(ts_secs, ts_ns).ok_or(anyhow::anyhow!("invalid timestamp {millis}"))
+    DateTime::from_timestamp_millis(millis)
+        .ok_or_else(|| anyhow::anyhow!("invalid timestamp {millis}"))
 }
 
 #[inline]
 pub fn datetime_from_micros(micros: i64) -> anyhow::Result<DateTime<Utc>> {
-    let ts_secs = micros / 1_000_000;
-    let ts_ns = ((micros % 1_000_000) as u32) * 1_000;
-    DateTime::from_timestamp(ts_secs, ts_ns).ok_or(anyhow::anyhow!("invalid timestamp {micros}"))
+    DateTime::from_timestamp_micros(micros)
+        .ok_or_else(|| anyhow::anyhow!("invalid timestamp {micros}"))
 }
 
 pub fn datetime_from_micros_vec(t: &[i64]) -> anyhow::Result<Vec<DateTime<Utc>>> {
@@ -69,6 +67,26 @@ mod tests {
     /// Expected result: noon UTC on the 1st of the given month/year.
     fn noon_utc(year: i32, month: u32) -> i64 {
         millis_at(year, month, 1, 12)
+    }
+
+    #[test]
+    fn converts_times_before_1970_off_a_whole_second() {
+        for micros in [-1, -999_999, -1_000_000, -1_500_000] {
+            let dt = datetime_from_micros(micros).unwrap();
+            assert_eq!(dt.timestamp_micros(), micros);
+        }
+        for millis in [-1, -999, -1_000, -1_500] {
+            let dt = datetime_from_millis(millis).unwrap();
+            assert_eq!(dt.timestamp_millis(), millis);
+        }
+    }
+
+    #[test]
+    fn rejects_times_past_the_chrono_range() {
+        for t in [i64::MIN, i64::MAX] {
+            assert!(datetime_from_micros(t).is_err());
+            assert!(datetime_from_millis(t).is_err());
+        }
     }
 
     #[test]

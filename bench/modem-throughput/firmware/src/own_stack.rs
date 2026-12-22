@@ -23,8 +23,8 @@ use crate::{
 
 enum Kind {
     Transparent { workload: Workload, tls: bool },
-    HttpPosts { len: usize },
-    Mqtt { len: usize, window: u16 },
+    HttpPosts { len: usize, tls: bool },
+    Mqtt { len: usize, window: u16, tls: bool },
 }
 
 const fn plain(workload: Workload) -> Kind {
@@ -41,6 +41,14 @@ const fn tls(workload: Workload) -> Kind {
     }
 }
 
+const fn at_http(len: usize, tls: bool) -> Kind {
+    Kind::HttpPosts { len, tls }
+}
+
+const fn at_mqtt(len: usize, window: u16, tls: bool) -> Kind {
+    Kind::Mqtt { len, window, tls }
+}
+
 const RUNS: &[(&str, Kind)] = &[
     ("tcp-raw", plain(Workload::RawUpload)),
     ("tcp-raw-tls", tls(Workload::RawUpload)),
@@ -48,17 +56,18 @@ const RUNS: &[(&str, Kind)] = &[
     ("tcp-https-stream", tls(Workload::HttpStream)),
     ("tcp-mqtt1-4k-w16", plain(qos1(4 * KB, 16))),
     ("tcp-mqtts1-4k-w16", tls(qos1(4 * KB, 16))),
-    ("at-http-10k", Kind::HttpPosts { len: 10 * KB }),
-    ("at-http-100k", Kind::HttpPosts { len: 100 * KB }),
-    ("at-mqtt1-1k-w1", Kind::Mqtt { len: KB, window: 1 }),
-    ("at-mqtt1-1k-w5", Kind::Mqtt { len: KB, window: 5 }),
-    (
-        "at-mqtt1-4k-w5",
-        Kind::Mqtt {
-            len: 4 * KB,
-            window: 5,
-        },
-    ),
+    ("at-http-10k", at_http(10 * KB, false)),
+    ("at-http-100k", at_http(100 * KB, false)),
+    ("at-https-100k", at_http(100 * KB, true)),
+    ("at-mqtt1-1k-w1", at_mqtt(KB, 1, false)),
+    ("at-mqtt1-1k-w5", at_mqtt(KB, 5, false)),
+    ("at-mqtt1-4k-w1", at_mqtt(4 * KB, 1, false)),
+    ("at-mqtt1-4k-w5", at_mqtt(4 * KB, 5, false)),
+    ("at-mqtts1-1k-w1", at_mqtt(KB, 1, true)),
+    ("at-mqtts1-1k-w5", at_mqtt(KB, 5, true)),
+    ("at-mqtts1-1500-w1", at_mqtt(1500, 1, true)),
+    ("at-mqtts1-2k-w1", at_mqtt(2 * KB, 1, true)),
+    ("at-mqtts1-4k-w1", at_mqtt(4 * KB, 1, true)),
 ];
 
 pub async fn run_all(
@@ -81,10 +90,13 @@ pub async fn run_all(
                 Kind::Transparent { workload, tls } => {
                     transparent(modem, server, *workload, *tls, &id, packet).await
                 }
-                Kind::HttpPosts { len } => limited(http_posts(modem, server, &id, *len)).await,
-                Kind::Mqtt { len, window } => {
-                    let result = limited(mqtt(modem, server, &id, *len, *window)).await;
+                Kind::HttpPosts { len, tls } => {
+                    limited(http_posts(modem, server, &id, *len, *tls)).await
+                }
+                Kind::Mqtt { len, window, tls } => {
+                    let result = limited(mqtt(modem, server, &id, *len, *window, *tls)).await;
                     if result.is_err() {
+                        modem.fill_message(*len).await;
                         // The next run needs the connection number.
                         let _ = modem.command("AT+QMTCLOSE=0").await;
                     }
@@ -95,7 +107,7 @@ pub async fn run_all(
             Timer::after_secs(1).await;
         }
     }
-    Ok(())
+    modem.stop_stack().await
 }
 
 async fn limited(
@@ -132,10 +144,16 @@ async fn http_posts(
     server: &str,
     id: &str,
     len: usize,
+    tls: bool,
 ) -> Result<Measured, RunError> {
-    let (port, _) = config::HTTP_PORTS;
+    let (plain_port, tls_port) = config::HTTP_PORTS;
+    let (scheme, port) = if tls {
+        ("https", tls_port)
+    } else {
+        ("http", plain_port)
+    };
     let mut url = String::<192>::new();
-    write!(url, "http://{server}:{port}/upload/{id}").map_err(RunError::protocol)?;
+    write!(url, "{scheme}://{server}:{port}/upload/{id}").map_err(RunError::protocol)?;
     let at = modem.at();
     native::set_url(at, &url)
         .await
@@ -162,10 +180,13 @@ async fn mqtt(
     id: &str,
     len: usize,
     window: u16,
+    tls: bool,
 ) -> Result<Measured, RunError> {
-    let (port, _) = config::MQTT_PORTS;
+    let (plain_port, tls_port) = config::MQTT_PORTS;
+    let port = if tls { tls_port } else { plain_port };
     let at = modem.at();
-    with_timeout(CONNECT_TIMEOUT, native::mqtt_connect(at, server, port, id))
+    let connected = native::mqtt_connect(at, server, port, tls, id);
+    with_timeout(CONNECT_TIMEOUT, connected)
         .await
         .map_err(|_| RunError::Timeout)?
         .map_err(RunError::protocol)?;

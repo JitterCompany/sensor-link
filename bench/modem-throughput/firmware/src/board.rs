@@ -41,21 +41,21 @@ pub static TX_BYTES: AtomicU32 = AtomicU32::new(0);
 pub static RX_BYTES: AtomicU32 = AtomicU32::new(0);
 pub static RX_ERRORS: AtomicU32 = AtomicU32::new(0);
 
-/// 164 ms at 1000000 baud
+/// 55 ms at 3000000 baud
 const RX_RING_LEN: usize = 16 * 1024;
 static RX_RING: ConstStaticCell<[u8; RX_RING_LEN]> = ConstStaticCell::new([0; RX_RING_LEN]);
 
-/// 80 MHz from the MSI, which the 32 kHz crystal keeps accurate.
+/// 72 MHz from the MSI, which the 32 kHz crystal keeps accurate.
 ///
-/// The chip can do 120 MHz, but embassy-stm32 does not switch on the voltage boost
-/// that needs.
+/// This divides to exactly 3000000 baud, and 80 MHz is 1.2% off. The chip can do
+/// 120 MHz, but embassy-stm32 does not switch on the voltage boost that needs.
 pub fn config() -> Config {
     let mut config = Config::default();
     config.rcc.msi = Some(MSIRange::RANGE4M);
     config.rcc.pll = Some(Pll {
         source: PllSource::MSI,
         prediv: PllPreDiv::DIV1,
-        mul: PllMul::MUL40,
+        mul: PllMul::MUL36,
         divp: None,
         divq: None,
         divr: Some(PllRDiv::DIV2),
@@ -122,9 +122,9 @@ pub fn slot_power(
 
 /// The most that goes to the UART in one piece. A whole PPP frame fits.
 const FRAME_LEN: usize = 2048;
-/// 8 full frames take 125 ms at 1000000 baud. The CPU needs about half of that to
+/// 24 full frames take 120 ms at 3000000 baud. The CPU needs about half of that to
 /// encrypt the largest TLS record, and nothing refills the queue meanwhile.
-const FRAMES: usize = 8;
+const FRAMES: usize = 24;
 
 struct Frame {
     len: usize,

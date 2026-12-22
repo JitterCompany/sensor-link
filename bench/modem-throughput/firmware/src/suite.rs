@@ -30,7 +30,7 @@ use crate::{
 };
 
 pub const KB: usize = 1024;
-const TCP_BUFFER_LEN: usize = 32 * KB;
+const TCP_BUFFER_LEN: usize = 64 * KB;
 /// Room for the largest record a server may send
 const RECORD_RX_LEN: usize = 16 * KB + 256;
 /// embedded-tls fills this up to the overhead. More than 16 KB in one record is an
@@ -42,7 +42,7 @@ pub const PACKET_LEN: usize = 16 * KB + TOPIC.len() + PACKET_OVERHEAD;
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// The run time, and time for data that is still on its way
 pub const RUN_LIMIT: Duration =
-    Duration::from_ticks(config::RUN_TIME.as_ticks() + Duration::from_secs(60).as_ticks());
+    Duration::from_ticks(config::RUN_TIME.as_ticks() + Duration::from_secs(30).as_ticks());
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy)]
@@ -120,6 +120,7 @@ const RUNS: &[Run] = &[
     raw("raw-8k", 8 * KB),
     raw("raw-16k", 16 * KB),
     raw("raw-32k", 32 * KB),
+    raw("raw-64k", 64 * KB),
     run(
         "raw-down",
         Workload::RawDownload {

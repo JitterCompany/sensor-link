@@ -57,14 +57,23 @@ pub async fn post<IO: Read + Write>(
     }
 }
 
+/// With `tls`, over SSL context 1.
 pub async fn mqtt_connect<IO: Read + Write>(
     at: &mut At<IO>,
     host: &str,
     port: u16,
+    tls: bool,
     client_id: &str,
 ) -> Result<(), AtError<IO::Error>> {
     // The default is MQTT 3.1.
     at.command("AT+QMTCFG=\"version\",0,4").await?;
+    // The modem keeps this for the next connection, so plain needs it as well.
+    at.command(if tls {
+        "AT+QMTCFG=\"ssl\",0,1,1"
+    } else {
+        "AT+QMTCFG=\"ssl\",0,0"
+    })
+    .await?;
     at.command(&command(format_args!("AT+QMTOPEN=0,\"{host}\",{port}")))
         .await?;
     succeeded(at.wait_line("+QMTOPEN:").await?)?;
@@ -235,6 +244,26 @@ mod tests {
             assert_eq!(post(&mut at, 5000).await.unwrap(), 200);
         };
         tokio::join!(modem, client);
+    }
+
+    #[tokio::test]
+    async fn connects_with_and_without_tls() {
+        for (tls, ssl) in [(true, "0,1,1"), (false, "0,0")] {
+            let (mut at, mut modem) = pair();
+            let modem = async {
+                assert_eq!(modem.command().await, "AT+QMTCFG=\"version\",0,4");
+                modem.say("\r\nOK\r\n").await;
+                assert_eq!(modem.command().await, format!("AT+QMTCFG=\"ssl\",{ssl}"));
+                modem.say("\r\nOK\r\n").await;
+                assert_eq!(modem.command().await, "AT+QMTOPEN=0,\"h\",1");
+                modem.say("\r\nOK\r\n\r\n+QMTOPEN: 0,0\r\n").await;
+                assert_eq!(modem.command().await, "AT+QMTCONN=0,\"c\"");
+                modem.say("\r\nOK\r\n\r\n+QMTCONN: 0,0,0\r\n").await;
+            };
+            let client = mqtt_connect(&mut at, "h", 1, tls, "c");
+            let ((), connected) = tokio::join!(modem, client);
+            connected.unwrap();
+        }
     }
 
     /// Results arrive late, before the prompt, and before the `OK`.

@@ -6,7 +6,7 @@ test server that counts what arrives.
 
 | Folder | What |
 |---|---|
-| `firmware/` | The bench firmware, for an STM32L4R7 with a Quectel EG91x on USART3 |
+| `firmware/` | The bench firmware, for an STM32L4R7 with a Quectel EG91x or EC2x on USART3 |
 | `server/` | The test server: raw TCP, HTTP and MQTT, each also over TLS |
 | `protocol/` | The clients both sides are tested with. `no_std`, runs on any byte stream |
 | `scripts/report.py` | Makes a table of a log |
@@ -49,7 +49,7 @@ other results.
 
    ```sh
    cd firmware
-   MODEM_SERVER=<host> MODEM_APN=<apn> ./run.sh ../device.log 5400
+   MODEM_SERVER=<host> MODEM_APN=<apn> ./run.sh ../device.log 6600
    ```
 
 3. Make the table.
@@ -58,7 +58,8 @@ other results.
    scripts/report.py device.log --server server.log
    ```
 
-A full list takes about 65 minutes and uses about 240 MB of mobile data.
+A full list takes about 80 minutes. With an EG915N it uses about 240 MB of mobile data, and
+with an EC21 at `MODEM_RUN_SECS=10` about 160 MB in 33 minutes.
 
 | Variable | Default | |
 |---|---|---|
@@ -67,57 +68,77 @@ A full list takes about 65 minutes and uses about 240 MB of mobile data.
 | `MODEM_RUN_SECS` | 30 | Length of a run |
 | `MODEM_ROUNDS` | 3 | |
 | `MODEM_ONLY` | all | Only the runs whose name starts with one of these, such as `http,mqtt1` |
-| `MODEM_MAX_BAUD` | 1000000 | |
+| `MODEM_MAX_BAUD` | 3000000 | The modem goes to the fastest rate up to this one that it supports |
 
 These are read at build time.
 
 ## Results
 
-EG915N at 1000000 baud on LTE Cat 1 bis, RSRP -78 to -98 dBm. Median of three runs of
-30 s. The server counted the same bytes in each run, all with the right content.
+Median of three runs, in kB/s. The server counted the same bytes in each run that did not
+fail, all with the right content. All on LTE, RSRP -78 to -98 dBm.
+
+| | EG915N | EC21 |
+|---|---|---|
+| UART | 1000000 baud | 3000000 baud |
+| CPU clock | 80 MHz | 72 MHz |
+| Length of a run | 30 s | 10 s |
 
 Over PPP, with the TCP stack in the firmware:
 
-| Upload | Plain, kB/s | TLS, kB/s |
-|---|---:|---:|
-| Raw TCP, send buffer of 16 KB or more | 87 | 86 |
-| Raw TCP, send buffer of 8 / 4 KB | 66 / 38 | |
-| HTTP, one long request | 87 | 86 |
-| HTTP, a request per 100 / 10 / 1 KB | 81 / 50 / 11 | 74 / 41 / 11 |
-| MQTT QoS 0, 4 KB messages | 86 | 86 |
-| MQTT QoS 1, 16 KB messages, 4 in flight | 79 | |
-| MQTT QoS 1, 4 KB messages, 16 in flight | 78 | 85 |
-| MQTT QoS 1, 1 KB messages, 16 in flight | 59 | 82 |
-| MQTT QoS 1, 1 KB messages, 64 / 4 / 1 in flight | 76 / 32 / 11 | |
+| Upload | EG915N | EG915N, TLS | EC21 | EC21, TLS |
+|---|---:|---:|---:|---:|
+| Raw TCP, send buffer of 64 KB | | | 285 | 187 |
+| Raw TCP, send buffer of 32 / 16 / 8 / 4 KB | 87 / 87 / 66 / 38 | 86 (32 KB) | 278 / 146 / 72 / 40 | |
+| HTTP, one long request | 87 | 86 | 284 | 183 |
+| HTTP, a request per 100 / 10 / 1 KB | 81 / 50 / 11 | 74 / 41 / 11 | 230 / 84 / 12 | 133 / 57 / 10 |
+| MQTT QoS 0, 4 KB messages | 86 | 86 | 272 | 182 |
+| MQTT QoS 1, 16 KB messages, 4 in flight | 79 | | 205 | |
+| MQTT QoS 1, 4 KB messages, 16 in flight | 78 | 85 | 202 | 172 |
+| MQTT QoS 1, 1 KB messages, 16 in flight | 59 | 82 | 110 | 96 |
+| MQTT QoS 1, 1 KB messages, 64 / 4 / 1 in flight | 76 / 32 / 11 | | 200 / 34 / 12 | |
 
-Download is 84 kB/s, raw and over HTTP.
+Download is 84 kB/s on the EG915N and 280 kB/s on the EC21, raw and over HTTP.
 
 With the stack in the modem:
 
-| Upload | Plain, kB/s | TLS, kB/s |
-|---|---:|---:|
-| HTTP, one long request, transparent connection | 67 | 96 |
-| MQTT QoS 1, 4 KB messages, 16 in flight, transparent connection | 51 | 68 |
-| HTTP client in the modem, a request per 100 / 10 KB | 78 / 28 | |
-| MQTT client in the modem, 1 KB messages, 1 or 5 in flight | 9 | |
-| MQTT client in the modem, 4 KB messages | 28 | |
+| Upload | EG915N | EG915N, TLS | EC21 | EC21, TLS |
+|---|---:|---:|---:|---:|
+| HTTP, one long request, transparent connection | 67 | 96 | 54 (*) | 57 (*) |
+| MQTT QoS 1, 4 KB, 16 in flight, transparent connection | 51 (*) | 68 | 40 (*) | 42 |
+| HTTP client in the modem, a request per 100 KB | 78 | | 60 | 59 |
+| HTTP client in the modem, a request per 10 KB | 28 | | 11 | |
+| MQTT client in the modem, 1 KB, 1 in flight | 9 | | 13 | 13 |
+| MQTT client in the modem, 1 KB, 5 in flight | 9 | | 35 | 50 |
+| MQTT client in the modem, 1.5 KB / 2 KB, 1 in flight | | | | 6 / 9 |
+| MQTT client in the modem, 4 KB messages | 28 | | fails | fails |
+
+(*) Lost data or stood still at least once. An empty cell is not measured.
 
 What limits it:
 
-- Over PPP with enough data in flight, the modem does. The UART never waits for the
-  firmware: 90% of the time it sends, and 10% the modem holds it with CTS. At 921600 baud
-  the split is the same.
-- With little data in flight, the round trip of about 90 ms does.
-- The TLS stack in the modem takes data as fast as the UART can send it: 96% in use.
-- The MQTT client in the modem takes one message per round trip, whatever is in flight.
+- EG915N over PPP: the modem. The UART never waits for the firmware: 90% of the time it
+  sends, and 10% the modem holds it with CTS. At 921600 baud the split is the same.
+- EC21 over PPP: the UART, which is in use 99% of the time.
+- EC21 over PPP with TLS: the CPU, which is busy 90% of the time. At 183 kB/s it can
+  encrypt no more.
+- With little data in flight, the round trip of about 90 ms.
+- The MQTT client in the EG915N takes one message per round trip, whatever is in flight.
+  The one in the EC21 takes more.
+- A message above about 1 KB costs the MQTT client in the EC21 a second round trip, so 1.5 KB
+  is slower than 1 KB.
 
-Not explained:
+What fails:
 
-- Plain connections over the stack in the modem are slower than TLS ones. Small packets
-  could be the reason (`AT+QICFG="transpktsize"`), but that is not tested.
-- MQTT QoS 1 over PPP is slower without TLS than with it.
-- One of the 33 runs with the stack in the modem stood still: `tcp-mqtt1-4k-w16` stopped
-  after 5 s and did not recover in 85 s. None of the 87 runs over PPP did that.
+- The MQTT client in the EC21 loses bytes of a 4 KB message, and then waits for the rest
+  of it. 8 of 9 runs failed. Messages up to 2 KB arrived.
+- A transparent connection of the EC21 can lose data, with RTS/CTS on: 2 of 18 runs in the
+  full list, and one TLS run before that.
+- A transparent connection of the EG915N stood still once: `tcp-mqtt1-4k-w16` stopped after
+  5 s and did not recover in 85 s.
+- None of the 177 runs over PPP failed.
+
+Not explained: plain connections over the stack in the EG915N are slower than TLS ones.
+Small packets could be the reason (`AT+QICFG="transpktsize"`), but that is not tested.
 
 ## The result lines
 
@@ -138,10 +159,11 @@ RUN name=mqtt1-1k-w16 round=1 bytes=... secs=... kBps=... line=... cpu=... bad=0
 
 - The network runner of `embassy-net` must not share a task with the sockets. Each look at
   a socket wakes the runner, so together they never sleep.
-- Encrypting a 16 KB TLS record takes about 60 ms at 80 MHz. The UART is fed from an
+- Encrypting a 16 KB TLS record takes about 65 ms at 72 MHz. The UART is fed from an
   interrupt, because it stood still for that time otherwise: 68 kB/s instead of 85.
-- The first connection of the modem's own stack after PPP is refused with `NO CARRIER`. The
-  cause is not known. So `tcp-raw` fails in the first round.
+- After a PPP session, an EC21 refuses each command of its own stack that turns the UART
+  into a data stream: `AT+QIOPEN` in transparent mode, `AT+QHTTPURL`. An EG915N refuses
+  only the first one. So the runs over the modem's own stack come before PPP.
 - The MQTT client in an EG915N starts with MQTT 3.1. The firmware sets 3.1.1.
 - An EG915N says `OK` to `AT+IPR=1000000` at once but uses the new rate only 1.6 s later.
 - `AT+QSSLOPEN` answers `OK` before there is a connection. Only `CONNECT` is one.

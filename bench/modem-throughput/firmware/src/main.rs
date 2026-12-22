@@ -103,12 +103,19 @@ async fn bench(
     modem.log_facts().await;
     modem.log_signal().await;
 
+    let session = rand_core::RngCore::next_u32(&mut rng);
+    // Before PPP: after a PPP session, an EC21 refuses each command of its own stack
+    // that turns the UART into a data stream.
+    if let Some(server) = config::SERVER {
+        own_stack::run_all(modem, server, baudrate, session).await?;
+        modem.log_signal().await;
+    }
+
     static PPP_STATE: ConstStaticCell<embassy_net_ppp::State<PACKETS, PACKETS>> =
         ConstStaticCell::new(embassy_net_ppp::State::new());
     static RESOURCES: ConstStaticCell<StackResources<3>> =
         ConstStaticCell::new(StackResources::new());
 
-    let session = rand_core::RngCore::next_u32(&mut rng);
     let (device, mut ppp_runner) = embassy_net_ppp::new(PPP_STATE.take());
     let (stack, net_runner) = embassy_net::new(
         device,
@@ -147,10 +154,6 @@ async fn bench(
 
     modem.leave_data_mode().await?;
     modem.log_signal().await;
-    if let Some(server) = config::SERVER {
-        own_stack::run_all(modem, server, baudrate, session).await?;
-        modem.log_signal().await;
-    }
     Ok(())
 }
 

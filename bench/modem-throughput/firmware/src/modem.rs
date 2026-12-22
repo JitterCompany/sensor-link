@@ -13,11 +13,11 @@ use crate::{board::ModemUart, config};
 /// 8N1
 pub const BITS_PER_BYTE: u32 = 10;
 
-/// Fastest first. The EG91xN AT manual stops at 921600, but an EG915N lists 1000000
-/// in `AT+IPR=?` and works at it.
-const FAST_BAUDRATES: [u32; 2] = [1_000_000, 921_600];
+/// Fastest first. A module refuses a rate that it does not have: an EC21 goes up to
+/// 3000000, an EG915N up to 1000000 (its AT manual says 921600).
+const FAST_BAUDRATES: [u32; 3] = [3_000_000, 1_000_000, 921_600];
 /// A module starts at the rate stored in it, or at its default.
-const PROBE_BAUDRATES: [u32; 3] = [921_600, 115_200, 1_000_000];
+const PROBE_BAUDRATES: [u32; 4] = [921_600, 115_200, 3_000_000, 1_000_000];
 
 const BOOT_TIMEOUT: Duration = Duration::from_secs(25);
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(90);
@@ -27,6 +27,8 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const RATE_CHANGE_TIMEOUT: Duration = Duration::from_secs(6);
 /// The TCP/IP manual allows 150 s, but on an attached module it takes seconds.
 const ACTIVATE_TIMEOUT: Duration = Duration::from_secs(30);
+/// The TCP/IP manual
+const DEACTIVATE_TIMEOUT: Duration = Duration::from_secs(40);
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(30);
 /// The EG91xN AT manual: cut the supply after this, `POWERED DOWN` or not
 const POWER_DOWN_TIMEOUT: Duration = Duration::from_secs(65);
@@ -242,9 +244,19 @@ impl Modem {
             "AT+QSSLCFG=\"sslversion\",1,4",
             "AT+QSSLCFG=\"ciphersuite\",1,0xFFFF",
             "AT+QSSLCFG=\"seclevel\",1,0",
+            "AT+QHTTPCFG=\"sslctxid\",1",
         ] {
             self.command(command).await?;
         }
+        Ok(())
+    }
+
+    /// Takes the module's own stack off line, so PPP can use the context.
+    pub async fn stop_stack(&mut self) -> Result<(), ModemError> {
+        with_timeout(DEACTIVATE_TIMEOUT, self.at.command("AT+QIDEACT=1"))
+            .await
+            .map_err(|_| ModemError::Timeout)?
+            .map_err(ModemError::At)?;
         Ok(())
     }
 
@@ -285,6 +297,17 @@ impl Modem {
             .map_err(|_| ModemError::Timeout)?
             .map_err(ModemError::At)?;
         Ok(())
+    }
+
+    /// Ends the input of a message of `len` bytes. An EC21 can lose bytes of a long one,
+    /// and then takes each command after it as the rest of the message.
+    pub async fn fill_message(&mut self, len: usize) {
+        const BLANK_LINES: [u8; 256] = [b'\r'; 256];
+        for _ in 0..len.div_ceil(BLANK_LINES.len()) {
+            let _ = self.at.io().write_all(&BLANK_LINES).await;
+        }
+        Timer::after_secs(1).await;
+        self.drain().await;
     }
 
     pub fn at(&mut self) -> &mut At<ModemUart> {

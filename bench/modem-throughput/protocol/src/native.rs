@@ -63,6 +63,8 @@ pub async fn mqtt_connect<IO: Read + Write>(
     port: u16,
     client_id: &str,
 ) -> Result<(), AtError<IO::Error>> {
+    // The default is MQTT 3.1.
+    at.command("AT+QMTCFG=\"version\",0,4").await?;
     at.command(&command(format_args!("AT+QMTOPEN=0,\"{host}\",{port}")))
         .await?;
     succeeded(at.wait_line("+QMTOPEN:").await?)?;

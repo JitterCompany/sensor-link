@@ -8,9 +8,9 @@ pub const SERVER: Option<&str> = option_env!("MODEM_SERVER");
 pub const APN: Option<&str> = option_env!("MODEM_APN");
 /// The modem goes to the fastest rate up to this one that works.
 pub const MAX_BAUDRATE: u32 = number(option_env!("MODEM_MAX_BAUD"), 1_000_000) as u32;
-/// Only the runs whose name starts with this
+/// Only the runs whose name starts with one of these, separated by commas
 pub const ONLY: &str = match option_env!("MODEM_ONLY") {
-    Some(prefix) => prefix,
+    Some(prefixes) => prefixes,
     None => "",
 };
 /// How long each run sends

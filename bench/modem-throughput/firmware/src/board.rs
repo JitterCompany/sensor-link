@@ -4,9 +4,13 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use embassy_executor::InterruptExecutor;
 use embassy_stm32::{
     Config, Peri, bind_interrupts, dma,
     gpio::{Level, Output, Pull, Speed},
+    interrupt,
+    interrupt::{InterruptExt, Priority},
+    mode::Async,
     peripherals::{DMA1_CH1, DMA1_CH2, PB10, PB11, PB13, PB14, RNG, USART3},
     rcc::{
         LsConfig, LseConfig, LseDrive, LseMode, MSIRange, Pll, PllMul, PllPreDiv, PllRDiv,
@@ -16,9 +20,14 @@ use embassy_stm32::{
     time::Hertz,
     usart::{self, RingBufferedUartRx, Uart, UartTx},
 };
+use embassy_sync::{
+    blocking_mutex::raw::CriticalSectionRawMutex,
+    zerocopy_channel::{Channel, Receiver, Sender},
+};
 use embassy_time::Timer;
 use embedded_io_async::{ErrorType, Read, Write};
-use static_cell::ConstStaticCell;
+use log::warn;
+use static_cell::{ConstStaticCell, StaticCell};
 
 bind_interrupts!(pub struct Irqs {
     RNG => rng::InterruptHandler<RNG>;
@@ -111,15 +120,64 @@ pub fn slot_power(
     }
 }
 
+/// The most that goes to the UART in one piece. A whole PPP frame fits.
+const FRAME_LEN: usize = 2048;
+/// 8 full frames take 125 ms at 1000000 baud. The CPU needs about half of that to
+/// encrypt the largest TLS record, and nothing refills the queue meanwhile.
+const FRAMES: usize = 8;
+
+struct Frame {
+    len: usize,
+    data: [u8; FRAME_LEN],
+}
+
+type FrameMutex = CriticalSectionRawMutex;
+
+/// Above the tasks in thread mode, so they cannot hold up the UART.
+static SENDER: InterruptExecutor = InterruptExecutor::new();
+
+#[interrupt]
+unsafe fn UART5() {
+    // SAFETY: this is the interrupt that `SENDER` was started with.
+    unsafe { SENDER.on_interrupt() }
+}
+
+#[embassy_executor::task]
+async fn send_frames(
+    mut tx: UartTx<'static, Async>,
+    mut frames: Receiver<'static, FrameMutex, Frame>,
+) {
+    loop {
+        let frame = frames.receive().await;
+        if let Err(error) = tx.write(&frame.data[..frame.len]).await {
+            warn!("UART write: {error:?}");
+        }
+        TX_BYTES.fetch_add(frame.len as u32, Ordering::Relaxed);
+        frames.receive_done();
+    }
+}
+
 /// Both directions of the modem UART
+///
+/// A write only waits for room in a queue.
 pub struct ModemUart {
-    pub tx: UartTx<'static, embassy_stm32::mode::Async>,
-    pub rx: RingBufferedUartRx<'static>,
+    frames: Sender<'static, FrameMutex, Frame>,
+    rx: RingBufferedUartRx<'static>,
 }
 
 impl ModemUart {
     /// Takes the pins, so call this with the slot powered.
     pub fn new(pins: SlotPins, baudrate: u32) -> Self {
+        static QUEUE: ConstStaticCell<[Frame; FRAMES]> = ConstStaticCell::new(
+            [const {
+                Frame {
+                    len: 0,
+                    data: [0; FRAME_LEN],
+                }
+            }; FRAMES],
+        );
+        static CHANNEL: StaticCell<Channel<'static, FrameMutex, Frame>> = StaticCell::new();
+
         let mut config = usart::Config::default();
         config.baudrate = baudrate;
         config.swap_rx_tx = true;
@@ -138,18 +196,22 @@ impl ModemUart {
         )
         .expect("the baud rate fits the clock");
         let (tx, rx) = uart.split();
+        let (frames_in, frames_out) = CHANNEL.init(Channel::new(QUEUE.take())).split();
+        interrupt::UART5.set_priority(Priority::P6);
+        SENDER
+            .start(interrupt::UART5)
+            .spawn(send_frames(tx, frames_out).expect("spawned once"));
         Self {
-            tx,
+            frames: frames_in,
             rx: rx.into_ring_buffered(RX_RING.take()),
         }
     }
 
+    /// For both directions. [`flush`](Write::flush) first.
     pub fn set_baudrate(&mut self, baudrate: u32) {
-        let set = self
-            .tx
+        self.rx
             .set_baudrate(baudrate)
-            .and(self.rx.set_baudrate(baudrate));
-        set.expect("the baud rate fits the clock");
+            .expect("the baud rate fits the clock");
     }
 }
 
@@ -170,12 +232,21 @@ impl Read for ModemUart {
 
 impl Write for ModemUart {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
-        self.tx.write(buf).await?;
-        TX_BYTES.fetch_add(buf.len() as u32, Ordering::Relaxed);
-        Ok(buf.len())
+        let frame = self.frames.send().await;
+        let n = buf.len().min(FRAME_LEN);
+        frame.data[..n].copy_from_slice(&buf[..n]);
+        frame.len = n;
+        self.frames.send_done();
+        Ok(n)
     }
 
+    /// Waits until everything is on the line.
     async fn flush(&mut self) -> Result<(), Self::Error> {
-        self.tx.flush().await
+        while !self.frames.is_empty() {
+            Timer::after_micros(100).await;
+        }
+        // DMA is done two bytes before the line is.
+        Timer::after_micros(200).await;
+        Ok(())
     }
 }

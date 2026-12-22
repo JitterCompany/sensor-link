@@ -16,11 +16,14 @@ SERVER_LINE = re.compile(r'^(?:raw|http|mqtt)\s+"[0-9a-f]{8}-(\d+)-([^"]+)" (\d+
 
 
 def runs(log):
-    """The fields of each RUN line, in order"""
+    """The fields of each run, in order. A debugger that attaches makes the log repeat."""
+    unique = {}
     for line in log.splitlines():
         _, found, fields = line.partition(" RUN ")
         if found:
-            yield dict(re.findall(r"(\w+)=(\S+)", fields))
+            run = dict(re.findall(r"(\w+)=(\S+)", fields))
+            unique[run["name"], run["round"]] = run
+    return unique.values()
 
 
 def server_totals(log):

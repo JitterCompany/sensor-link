@@ -37,7 +37,7 @@ other results.
 ## Run it
 
 1. Start the server on a machine that the modem can reach. It has no login, so open its
-   ports only for the time of the test.
+   ports only for the time of the test, and stop it with `timeout` or by hand.
 
    ```sh
    cargo run --release -p modem-throughput-server -- --listen 0.0.0.0 | tee server.log
@@ -66,10 +66,36 @@ A full list takes about 65 minutes and can use 350 MB of mobile data.
 | `MODEM_APN` | the stored one | |
 | `MODEM_RUN_SECS` | 30 | Length of a run |
 | `MODEM_ROUNDS` | 3 | |
-| `MODEM_ONLY` | all | Only the runs whose name starts with this |
+| `MODEM_ONLY` | all | Only the runs whose name starts with one of these, such as `http,mqtt1` |
 | `MODEM_MAX_BAUD` | 1000000 | |
 
 These are read at build time.
+
+## First results
+
+EG915N at 1000000 baud on LTE Cat 1 bis, good signal (RSRP -80 dBm). One run of 4 to 16 s
+per line, so read these as an indication. The server counted the same bytes in each run.
+
+| Upload | kB/s |
+|---|---:|
+| Raw TCP over PPP, send buffer of 16 KB or more | 87 |
+| The same with TLS | 85 |
+| HTTP, one long request | 86 |
+| HTTP, a request per 100 / 10 / 1 KB | 81 / 51 / 11 |
+| MQTT QoS 0, 4 KB messages | 85 |
+| MQTT QoS 1, 16 KB messages, 4 in flight | 78 |
+| MQTT QoS 1, 1 KB messages, 64 / 16 / 4 / 1 in flight | 75 / 58 / 32 / 11 |
+| HTTPS, one long request over the TLS stack in the modem | 90 |
+| MQTT client in the modem, 1 KB messages, 1 or 5 in flight | 9 |
+| MQTT client in the modem, 4 KB messages | 28 |
+
+What limits it:
+
+- With enough data in flight, the modem does. The UART never waits for the firmware: 90%
+  of the time it sends, and 10% the modem holds it with CTS. At 921600 baud the split is
+  the same.
+- With little data in flight, the round trip of about 90 ms does.
+- The MQTT client in the modem takes one message per round trip, whatever is in flight.
 
 ## The result lines
 
@@ -88,6 +114,13 @@ RUN name=mqtt1-1k-w16 round=1 bytes=... secs=... kBps=... line=... cpu=... bad=0
 
 ## Good to know
 
+- The network runner of `embassy-net` must not share a task with the sockets. Each look at
+  a socket wakes the runner, so together they never sleep.
+- Encrypting a 16 KB TLS record takes about 60 ms at 80 MHz. The UART is fed from an
+  interrupt, because it stood still for that time otherwise: 68 kB/s instead of 85.
+- The first connection of the modem's own stack after PPP is refused with `NO CARRIER`. The
+  cause is not known. So `tcp-raw` fails in the first round.
+- The MQTT client in an EG915N starts with MQTT 3.1. The firmware sets 3.1.1.
 - An EG915N says `OK` to `AT+IPR=1000000` at once but uses the new rate only 1.6 s later.
 - `AT+QSSLOPEN` answers `OK` before there is a connection. Only `CONNECT` is one.
 - `flush` on a TCP socket of `embassy-net` waits for the acknowledgement. Per message

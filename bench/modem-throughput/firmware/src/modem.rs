@@ -194,10 +194,7 @@ impl Modem {
             write!(command, "AT+CGDCONT=1,\"IP\",\"{apn}\"").expect("a short APN");
             self.command(&command).await?;
         }
-        with_timeout(COMMAND_TIMEOUT, self.at.connect("ATD*99#"))
-            .await
-            .map_err(|_| ModemError::Timeout)?
-            .map_err(ModemError::At)?;
+        self.connect("ATD*99#").await?;
         Ok(self.at.io())
     }
 
@@ -214,12 +211,14 @@ impl Modem {
     /// From data back to commands. The escape needs a silent second on both sides.
     async fn escape(&mut self) -> Result<(), ModemError> {
         const SILENCE: Duration = Duration::from_millis(1100);
-        Timer::after(SILENCE).await;
-        self.at
-            .io()
-            .write_all(b"+++")
-            .await
-            .map_err(|error| ModemError::At(error.into()))?;
+        let uart = self.at.io();
+        let sent = async {
+            uart.flush().await?;
+            Timer::after(SILENCE).await;
+            uart.write_all(b"+++").await?;
+            uart.flush().await
+        };
+        sent.await.map_err(|error| ModemError::At(error.into()))?;
         Timer::after(SILENCE).await;
         self.drain().await;
         Ok(())
@@ -263,11 +262,15 @@ impl Modem {
         } else {
             write!(command, "AT+QIOPEN=1,0,\"TCP\",\"{server}\",{port},0,2")
         };
-        match with_timeout(SOCKET_TIMEOUT, self.at.connect(&command)).await {
-            Ok(Ok(())) => Ok(self.at.io()),
-            Ok(Err(error)) => Err(ModemError::At(error)),
-            Err(_) => Err(ModemError::Timeout),
-        }
+        self.connect(&command).await?;
+        Ok(self.at.io())
+    }
+
+    async fn connect(&mut self, command: &str) -> Result<(), ModemError> {
+        with_timeout(SOCKET_TIMEOUT, self.at.connect(command))
+            .await
+            .map_err(|_| ModemError::Timeout)?
+            .map_err(ModemError::At)
     }
 
     pub async fn close_socket(&mut self, tls: bool) -> Result<(), ModemError> {

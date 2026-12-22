@@ -13,22 +13,19 @@ mod suite;
 use core::fmt::Write as _;
 
 use board::{Irqs, ModemUart, SlotPins};
-use embassy_executor::raw::Executor;
-use embassy_futures::select::{Either4, select4};
+use embassy_executor::{Spawner, raw::Executor};
+use embassy_futures::select::{Either, select};
 use embassy_net::{ConfigV4, Ipv4Cidr, StackResources, StaticConfigV4};
 use embassy_net_ppp::Ipv4Status;
 use embassy_stm32::{Peripherals, rng::Rng};
-use embassy_sync::zerocopy_channel::Channel;
 use embassy_time::{Duration, with_timeout};
 use log::{error, info, warn};
 use modem::{Modem, ModemError};
-use ppp::{Frame, PppPort};
+use ppp::PppPort;
 use static_cell::{ConstStaticCell, StaticCell};
 
 /// Packets that wait between TCP and PPP
 const PACKETS: usize = 8;
-/// PPP frames that wait for the UART
-const FRAMES: usize = 4;
 const LINK_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[panic_handler]
@@ -64,14 +61,13 @@ fn start() -> ! {
     static EXECUTOR: StaticCell<Executor> = StaticCell::new();
     let peripherals = embassy_stm32::init(board::config());
     let executor = EXECUTOR.init(Executor::new(core::ptr::null_mut()));
-    executor
-        .spawner()
-        .spawn(main(peripherals).expect("spawned once"));
+    let spawner = executor.spawner();
+    spawner.spawn(main(spawner, peripherals).expect("spawned once"));
     load::run(executor)
 }
 
 #[embassy_executor::task]
-async fn main(p: Peripherals) {
+async fn main(spawner: Spawner, p: Peripherals) {
     info!("modem-throughput {}", env!("CARGO_PKG_VERSION"));
     let mut power = board::slot_power(p.PG6, p.PB12);
     power.power_on().await;
@@ -89,7 +85,7 @@ async fn main(p: Peripherals) {
     );
     let mut modem = Modem::new(uart);
 
-    if let Err(error) = bench(&mut modem, Rng::new(p.RNG, Irqs)).await {
+    if let Err(error) = bench(spawner, &mut modem, Rng::new(p.RNG, Irqs)).await {
         error!("stopped: {error:?}");
     }
     modem.shut_down().await;
@@ -98,6 +94,7 @@ async fn main(p: Peripherals) {
 }
 
 async fn bench(
+    spawner: Spawner,
     modem: &mut Modem,
     mut rng: Rng<'static, embassy_stm32::peripherals::RNG>,
 ) -> Result<(), ModemError> {
@@ -110,26 +107,23 @@ async fn bench(
         ConstStaticCell::new(embassy_net_ppp::State::new());
     static RESOURCES: ConstStaticCell<StackResources<3>> =
         ConstStaticCell::new(StackResources::new());
-    static QUEUE: ConstStaticCell<[Frame; FRAMES]> =
-        ConstStaticCell::new([const { Frame::EMPTY }; FRAMES]);
 
     let session = rand_core::RngCore::next_u32(&mut rng);
     let (device, mut ppp_runner) = embassy_net_ppp::new(PPP_STATE.take());
-    let (stack, mut net_runner) = embassy_net::new(
+    let (stack, net_runner) = embassy_net::new(
         device,
         embassy_net::Config::default(),
         RESOURCES.take(),
         rand_core::RngCore::next_u64(&mut rng),
     );
-    let mut queue = Channel::new(QUEUE.take());
-    let (frames_in, frames_out) = queue.split();
+    spawner.spawn(network(net_runner).expect("spawned once"));
 
-    let ModemUart { tx, rx } = modem.enter_data_mode().await?;
+    let uart = modem.enter_data_mode().await?;
     let no_login = embassy_net_ppp::Config {
         username: b"",
         password: b"",
     };
-    let link = ppp_runner.run(PppPort::new(rx, frames_in), no_login, |status| {
+    let link = ppp_runner.run(PppPort::new(uart), no_login, |status| {
         info!("PPP up: {status:?}");
         stack.set_config_v4(address_config(&status));
     });
@@ -146,11 +140,9 @@ async fn bench(
             None => info!("no MODEM_SERVER, so no runs"),
         }
     };
-    match select4(suite, link, net_runner.run(), ppp::transmit(tx, frames_out)).await {
-        Either4::First(()) => {}
-        Either4::Second(result) => warn!("PPP ended: {result:?}"),
-        Either4::Third(never) => never,
-        Either4::Fourth(error) => warn!("UART write failed: {error:?}"),
+    match select(suite, link).await {
+        Either::First(()) => {}
+        Either::Second(result) => warn!("PPP ended: {result:?}"),
     }
 
     modem.leave_data_mode().await?;
@@ -160,6 +152,13 @@ async fn bench(
         modem.log_signal().await;
     }
     Ok(())
+}
+
+/// Not in the task of the sockets: each look at a socket wakes this, so the two would
+/// keep each other awake.
+#[embassy_executor::task]
+async fn network(mut runner: embassy_net::Runner<'static, embassy_net_ppp::Device<'static>>) {
+    runner.run().await
 }
 
 /// A point-to-point link has no subnet and no gateway.

@@ -210,7 +210,9 @@ pub fn run_id(session: u32, round: u64, name: &str) -> String<48> {
 }
 
 pub fn selected(name: &str) -> bool {
-    name.starts_with(config::ONLY)
+    config::ONLY
+        .split(',')
+        .any(|prefix| name.starts_with(prefix))
 }
 
 pub async fn run_all(

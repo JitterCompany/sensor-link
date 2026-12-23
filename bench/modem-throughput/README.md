@@ -110,9 +110,15 @@ With the stack in the modem:
 | MQTT client in the modem, 1 KB, 1 in flight | 9 | | 13 | 13 |
 | MQTT client in the modem, 1 KB, 5 in flight | 9 | | 35 | 50 |
 | MQTT client in the modem, 1.5 KB / 2 KB, 1 in flight | | | | 6 / 9 |
-| MQTT client in the modem, 4 KB messages | 28 | | fails | fails |
+| MQTT client in the modem, 4 KB messages (**) | 28 | | fails | fails |
 
 (*) Lost data or stood still at least once. An empty cell is not measured.
+
+(**) Out of specification for the EC21, and so are the 2 KB messages. Its manual allows at most
+1500 bytes per message and 5 messages in flight (Quectel EC2x/EG2x/EG9x/EM05 MQTT Application
+Note V1.3, `AT+QMTPUBEX` and `AT+QMTPUB`). That manual does not cover the EG915N, and we did
+not find the limit of the EG915N. With PPP the limit does not apply: the MQTT client is in the
+firmware.
 
 What limits it:
 
@@ -129,8 +135,9 @@ What limits it:
 
 What fails:
 
-- The MQTT client in the EC21 loses bytes of a 4 KB message, and then waits for the rest
-  of it. 8 of 9 runs failed. Messages up to 2 KB arrived.
+- 4 KB messages through the MQTT client in the EC21: 8 of 9 runs failed. This is no fault of
+  the modem, the maximum is 1500 bytes. The modem drops a part of the message and then waits
+  for the rest. 2 KB messages arrived, but do not rely on that.
 - A transparent connection of the EC21 can lose data, with RTS/CTS on: 2 of 18 runs in the
   full list, and one TLS run before that.
 - A transparent connection of the EG915N stood still once: `tcp-mqtt1-4k-w16` stopped after

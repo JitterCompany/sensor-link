@@ -299,8 +299,8 @@ impl Modem {
         Ok(())
     }
 
-    /// Ends the input of a message of `len` bytes. An EC21 can lose bytes of a long one,
-    /// and then takes each command after it as the rest of the message.
+    /// Ends the input of a message of `len` bytes. An EC21 drops bytes of a message above
+    /// its maximum of 1500, and then takes each command after it as the rest of the message.
     pub async fn fill_message(&mut self, len: usize) {
         const BLANK_LINES: [u8; 256] = [b'\r'; 256];
         for _ in 0..len.div_ceil(BLANK_LINES.len()) {

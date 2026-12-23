@@ -27,6 +27,9 @@ use static_cell::{ConstStaticCell, StaticCell};
 /// Packets that wait between TCP and PPP
 const PACKETS: usize = 8;
 const LINK_TIMEOUT: Duration = Duration::from_secs(60);
+/// Makes a wake do `sev`, which ends the `wfe` in `load::run`. Embassy takes any other
+/// value as the number of an interrupt to pend.
+const THREAD_PENDER: *mut () = usize::MAX as *mut ();
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
@@ -60,7 +63,7 @@ fn start() -> ! {
 
     static EXECUTOR: StaticCell<Executor> = StaticCell::new();
     let peripherals = embassy_stm32::init(board::config());
-    let executor = EXECUTOR.init(Executor::new(core::ptr::null_mut()));
+    let executor = EXECUTOR.init(Executor::new(THREAD_PENDER));
     let spawner = executor.spawner();
     spawner.spawn(main(spawner, peripherals).expect("spawned once"));
     load::run(executor)

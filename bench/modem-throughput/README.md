@@ -120,13 +120,29 @@ Note V1.3, `AT+QMTPUBEX` and `AT+QMTPUB`). That manual does not cover the EG915N
 not find the limit of the EG915N. With PPP the limit does not apply: the MQTT client is in the
 firmware.
 
+These tables are from before a fix in the executor of the firmware: a task that another
+task woke could sleep until the next interrupt. On the EC21, some runs over PPP were repeated
+with and without the fix, right after each other. Median of three runs of 10 s:
+
+| | kB/s without / with the fix | CPU without / with the fix |
+|---|---:|---:|
+| `raw-4k` | 47 / 51 | 4% / 4% |
+| `raw-64k` | 272 / 272 | 21% / 21% |
+| `https-stream` | 179 / 188 | 89% / 93% |
+| `mqtt1-1k-w1` | 12.9 / 13.6 | 1% / 1% |
+| `mqtt1-1k-w16` | 116 / 120 | 9% / 9% |
+| `mqtts1-4k-w16` | 171 / 179 | 89% / 92% |
+
+So on an EC21, expect a few percent more than in the tables where the UART is not the limit. The
+conclusions stay the same. The EG915N was not measured again.
+
 What limits it:
 
 - EG915N over PPP: the modem. The UART never waits for the firmware: 90% of the time it
   sends, and 10% the modem holds it with CTS. At 921600 baud the split is the same.
 - EC21 over PPP: the UART, which is in use 99% of the time.
-- EC21 over PPP with TLS: the CPU, which is busy 90% of the time. At 183 kB/s it can
-  encrypt no more.
+- EC21 over PPP with TLS: the CPU, which is busy about 90% of the time. At 180 to 190
+  kB/s it can encrypt no more.
 - With little data in flight, the round trip of about 90 ms.
 - The MQTT client in the EG915N takes one message per round trip, whatever is in flight.
   The one in the EC21 takes more.

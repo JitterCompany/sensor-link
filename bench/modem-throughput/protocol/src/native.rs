@@ -154,7 +154,9 @@ fn delivered<E>(line: Line) -> Result<u16, AtError<E>> {
 
 /// For answers of the form `+NAME: <client>,<result>[,<code>]`: 0 is success.
 fn succeeded<E>(line: Line) -> Result<(), AtError<E>> {
-    if fields(&line).skip(1).all(|field| field == 0) {
+    let values = line.split_once(':').map_or("", |(_, values)| values);
+    let mut results = values.split(',').skip(1).map(str::trim).peekable();
+    if results.peek().is_some() && results.all(|result| result == "0") {
         Ok(())
     } else {
         Err(AtError::Refused(line))
@@ -263,6 +265,25 @@ mod tests {
             let client = mqtt_connect(&mut at, "h", 1, tls, "c");
             let ((), connected) = tokio::join!(modem, client);
             connected.unwrap();
+        }
+    }
+
+    #[test]
+    fn only_zero_results_are_success() {
+        let check = |line| succeeded::<()>(Line::try_from(line).unwrap());
+        for line in ["+QMTOPEN: 0,0", "+QMTDISC: 0,0", "+QMTCONN: 0,0,0"] {
+            assert!(check(line).is_ok(), "{line}");
+        }
+        for line in [
+            "+QMTOPEN: 0,-1",
+            "+QMTDISC: 0,-1",
+            "+QMTOPEN: 0,3",
+            "+QMTCONN: 0,0,5",
+            "+QMTOPEN: 0",
+            "+QMTOPEN: 0,",
+            "+QMTOPEN",
+        ] {
+            assert!(check(line).is_err(), "{line}");
         }
     }
 

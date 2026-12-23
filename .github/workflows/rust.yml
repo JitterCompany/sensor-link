@@ -30,6 +30,9 @@ jobs:
       - name: Check formatting (modem factory test)
         working-directory: factory-test/modem-test
         run: cargo +nightly fmt --all -- --check
+      - name: Check formatting (modem throughput bench)
+        working-directory: bench/modem-throughput/firmware
+        run: cargo +nightly fmt --all -- --check
       - name: Check formatting (demo firmware)
         working-directory: examples/demo-firmware
         run: cargo +nightly fmt --all -- --check
@@ -78,6 +81,24 @@ jobs:
           workspaces: factory-test/modem-test
       - name: Check
         run: cargo check --release
+
+  # Its own embedded workspace too, with the toolchain from its rust-toolchain.toml.
+  modem-throughput:
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bench/modem-throughput/firmware
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install the toolchain
+        run: rustup toolchain install
+      - name: Cache Cargo Deps
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bench/modem-throughput/firmware
+      - name: Check
+        run: cargo check --release --locked
 
   # The demo firmware is its own embedded workspace too, on path dependencies,
   # so this catches library changes that break it.

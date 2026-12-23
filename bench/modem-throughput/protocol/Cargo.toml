@@ -1,0 +1,16 @@
+[package]
+name = "modem-throughput-protocol"
+version = "0.1.0"
+authors = ["Jitter"]
+edition = "2024"
+license.workspace = true
+publish = false
+description = "AT, HTTP and MQTT clients of the modem throughput bench firmware, free of hardware."
+
+[dependencies]
+embedded-io-async = "0.7"
+heapless = "0.9"
+
+[dev-dependencies]
+embedded-io-adapters = { version = "0.7", features = ["tokio-1"] }
+tokio = { workspace = true, features = ["macros", "rt", "io-util", "time"] }

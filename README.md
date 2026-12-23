@@ -29,6 +29,7 @@ Tools to help build & test hardware during manufacturing.
 |---|---|
 | [sensor-link-provision/](sensor-link-provision/) | Desktop provisioning tool: flashes bootloader, firmware and device config over J-Link, signs device certificates with a YubiKey-held CA |
 | [factory-test/](factory-test/) | Factory test firmware for test jigs, each its own embedded workspace excluded from the root workspace |
+| [bench/](bench/) | Bench firmware and servers for measurements, such as the throughput of a modem |
 
 ## Linting
 

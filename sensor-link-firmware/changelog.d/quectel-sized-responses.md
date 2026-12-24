@@ -1,0 +1,2 @@
+- Quectel driver: file reads (`AT+QFREAD`) and received MQTT messages now keep exactly the announced number of bytes. Whitespace at the end of a file chunk got lost before, so a downloaded text file missed bytes or failed, and a certificate that ends in a newline was uploaded again on every boot. A line `OK` or `ERROR` in the data no longer ends the response.
+- Quectel driver: a response that stops halfway is dropped after 500 ms without data, so that the next reply is not read as the rest of it.

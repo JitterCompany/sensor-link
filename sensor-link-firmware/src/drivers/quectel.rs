@@ -118,6 +118,12 @@ const POWERDOWN_SILENT_ATTEMPTS: u32 = 5;
 const POWERED_DOWN_SETTLE_MS: u32 = 3_000;
 /// After the module answered during boot: how long its RDY may still be in flight.
 const RDY_DRAIN_MS: u32 = 500;
+/// A module sends a response without pauses. After this long without a byte, the rest of
+/// a partial one is lost. The commands with a sized response wait longer than this, so
+/// it is gone before the next command.
+const PARTIAL_RESPONSE_MS: u32 = 500;
+const _: () = assert!(<file::Read as atat::AtatCmd>::MAX_TIMEOUT_MS > PARTIAL_RESPONSE_MS);
+const _: () = assert!(<mqtt::Receive as atat::AtatCmd>::MAX_TIMEOUT_MS > PARTIAL_RESPONSE_MS);
 /// AT attempts at a new baud rate before it counts as failed.
 const SWITCH_AT_ATTEMPTS: usize = 4;
 
@@ -1084,6 +1090,7 @@ where
             };
 
             match self.client.send(&cmd).await {
+                Ok(resp) if resp.bytes.is_empty() => return Ok(None),
                 Ok(resp) => {
                     log::debug!(target: "quectel","File read OK: {:?}", resp.bytes.len());
                     let mut new_vec = Vec::new();
@@ -1952,7 +1959,19 @@ impl<R: Read + ErrorReport + Suspendable> QuectelBackend<R> {
     pub async fn read_incoming(&mut self) {
         loop {
             let buf = self.ingress.write_buf();
-            match self.rx.read(buf).await {
+            let partial = buf.len() < INGRESS_BUF_SIZE;
+            let read = self.rx.read(buf);
+            let result = if partial {
+                let Some(result) = read.with_timeout_ms(PARTIAL_RESPONSE_MS).await else {
+                    log::debug!(target: "quectel","Drop a partial response");
+                    self.ingress.clear();
+                    continue;
+                };
+                result
+            } else {
+                read.await
+            };
+            match result {
                 Ok(num_read) => {
                     if num_read > 0 {
                         self.ingress.advance(num_read).await;
@@ -2177,4 +2196,74 @@ fn into_version_string<const N: usize>(longer_string: heapless::String<N>) -> Ve
         }
     };
     small_string
+}
+
+#[cfg(test)]
+mod test {
+    use embedded_io_async::{ErrorKind, ErrorType};
+    use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+
+    use super::*;
+
+    struct Uart(UnboundedReceiver<&'static [u8]>);
+
+    impl ErrorType for Uart {
+        type Error = ErrorKind;
+    }
+
+    impl Read for Uart {
+        async fn read(&mut self, buf: &mut [u8]) -> Result<usize, ErrorKind> {
+            let bytes = self.0.recv().await.ok_or(ErrorKind::Other)?;
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Ok(bytes.len())
+        }
+    }
+
+    impl ErrorReport for Uart {
+        fn error_occurred(&self) -> bool {
+            false
+        }
+        fn reset_error(&mut self) {}
+    }
+
+    impl Suspendable for Uart {
+        fn is_suspended(&self) -> bool {
+            false
+        }
+        async fn await_resume(&self) {}
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn partial_response_does_not_swallow_the_next() {
+        let slot: &'static _ = Box::leak(Box::new(atat::ResponseSlot::new()));
+        let urcs = Box::leak(Box::new(UrcChannel::new()));
+        let buf = Box::leak(Box::new([0; INGRESS_BUF_SIZE]));
+        let (module, uart) = unbounded_channel();
+        let mut backend = QuectelBackend {
+            ingress: Ingress::new(digester(), buf, slot, urcs),
+            rx: Uart(uart),
+        };
+
+        let session = async {
+            // A pause within a response is fine, as long as it is short
+            module.send(b"\r\nCONNECT 4\r\nab").unwrap();
+            delay_ms(PARTIAL_RESPONSE_MS / 2).await;
+            module.send(b"cd\r\nOK\r\n").unwrap();
+            let expected = atat::Response::ok(b"CONNECT 4\r\nabcd");
+            assert_eq!(*slot.get().await.borrow(), expected);
+            slot.reset();
+
+            // Most of the 40 bytes got lost
+            module.send(b"\r\nCONNECT 40\r\nab\r\nOK\r\n").unwrap();
+            delay_ms(<general::AT as atat::AtatCmd>::MAX_TIMEOUT_MS).await;
+            assert!(slot.try_get().is_none());
+
+            module.send(b"\r\nOK\r\n").unwrap();
+            assert_eq!(*slot.get().await.borrow(), atat::Response::ok(b""));
+        };
+        tokio::select! {
+            _ = session => {}
+            _ = backend.read_incoming() => unreachable!(),
+        }
+    }
 }

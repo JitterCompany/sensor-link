@@ -1,0 +1,2 @@
+- Quectel driver: received MQTT messages no longer get lost with `Failed to read message: Client(Parse)`. When a UART read ended on a `>` or `@` byte of the payload, the driver took the partial response for a data prompt and dropped it. File reads had the same fault. A prompt now has to be on a line of its own.
+- Quectel driver: a `+QMTRECV` response with fewer payload bytes than announced gives an error instead of a panic. A payload with a line that is exactly `OK` also triggered it.

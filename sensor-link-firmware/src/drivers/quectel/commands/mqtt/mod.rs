@@ -3,8 +3,14 @@
 
 pub mod urc;
 
-use atat::atat_derive::AtatCmd;
+use atat::{atat_derive::AtatCmd, serde_at::from_slice};
 use heapless::String;
+use nom::{
+    bytes::complete::{tag, take_until},
+    character::complete::digit1,
+    sequence::tuple,
+    IResult,
+};
 use sensor_link_protocol::{MAX_ONLINE_PAYLOAD_LEN, MAX_TOPIC_LEN};
 
 use super::{super::types::ContextId, NoResponse};
@@ -255,7 +261,7 @@ pub struct Unsubscribe {
 
 /// 3.2.9 Receive message from slot 0-4
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+QMTRECV", urc::MQTTReceive, termination = "\r")]
+#[at_cmd("+QMTRECV", urc::MQTTReceive, parse = parse_receive, termination = "\r")]
 pub struct Receive {
     #[at_arg(position = 0)]
     /// Integer type. MQTT client identifier. The range is 0-5
@@ -264,6 +270,27 @@ pub struct Receive {
     #[at_arg(position = 1)]
     /// Message identifier of packet. The range is 0-4.
     pub recv_id: Option<u8>,
+}
+
+/// `LengthDelimited` panics on a payload shorter than its announced length, so check first.
+fn parse_receive(response: &[u8]) -> Result<urc::MQTTReceive, ()> {
+    #[allow(clippy::type_complexity)]
+    fn payload_len(i: &[u8]) -> IResult<&[u8], &[u8]> {
+        let (i, _) = tuple((tag("+QMTRECV: "), digit1, tag(","), digit1, tag(",\"")))(i)?;
+        let (i, _topic) = take_until("\",")(i)?;
+        let (i, (_, len, _)) = tuple((tag("\","), digit1, tag(",")))(i)?;
+        Ok((i, len))
+    }
+
+    let (payload, len) = payload_len(response).map_err(|_| ())?;
+    let len: usize = core::str::from_utf8(len)
+        .map_err(|_| ())?
+        .parse()
+        .map_err(|_| ())?;
+    if payload.len() < len {
+        return Err(());
+    }
+    from_slice(response).map_err(|_| ())
 }
 
 /// 3.2.8 Publish a message on a topic

@@ -100,7 +100,7 @@ def query_json(select_sql, cte=None):
 DEVICES_SQL = """
     SELECT d.id, d.device_type, d.last_contact, d.version,
            d.marked_for_update, d.online_since, d.command, d.config_confirmed,
-           s.sync_interval_s, s.data_rate
+           s.sync_interval_s, s.data_rate, s.fan
     FROM devices d
     LEFT JOIN device_settings s ON s.device_id = d.id
     ORDER BY d.id
@@ -308,6 +308,9 @@ DATA_RATES = (
 SYNC_INTERVAL_MIN = 180
 SYNC_INTERVAL_MAX = 4 * 3600
 
+# Matches the CHECK on `device_settings.fan`
+FAN_MODES = ("off", "on")
+
 # Values for `devices.command`. Start, Stop and Reboot go through the core
 # command handler; the demo-server sends Blink itself.
 COMMANDS = ("Start", "Stop", "Reboot", "Blink")
@@ -318,9 +321,9 @@ def write_settings(device_ids, values):
 
     Creates the settings row where a device has none yet; the columns `values`
     does not name get their column defaults, which match the protocol defaults
-    (`_1spm`, 900 s). The server picks the change up on its own: it hashes the
-    stored settings every sync and pushes them to the device when that hash
-    stops matching what the device reports.
+    (`_1spm`, 900 s, fan off). The server picks the change up on its own: it
+    hashes the stored settings every sync and pushes them to the device when
+    that hash stops matching what the device reports.
     """
     if not device_ids:
         raise SqlError("no devices selected")
@@ -371,6 +374,13 @@ def set_sync_interval(device_ids, sync_interval_s):
             f"sync interval must be 0 or {SYNC_INTERVAL_MIN} ... {SYNC_INTERVAL_MAX} s, got {sync_interval_s}"
         )
     return write_settings(device_ids, {"sync_interval_s": sync_interval_s})
+
+
+def set_fan(device_ids, fan):
+    """Set `device_settings.fan` for the given devices."""
+    if fan not in FAN_MODES:
+        raise SqlError(f"fan must be one of {', '.join(FAN_MODES)}, got {fan!r}")
+    return write_settings(device_ids, {"fan": fan})
 
 
 def set_command(device_ids, command):
@@ -503,7 +513,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self._refuse_foreign(post=True):
             return
-        if self.path not in ("/api/assign", "/api/sync-interval", "/api/data-rate", "/api/command"):
+        if self.path not in ("/api/assign", "/api/sync-interval", "/api/data-rate", "/api/fan", "/api/command"):
             self._send(404, "not found", "text/plain; charset=utf-8")
             return
         length = int(self.headers.get("Content-Length", "0"))
@@ -514,6 +524,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, assign(device_ids, req.get("firmware_id")))
             elif self.path == "/api/data-rate":
                 self._json(200, set_data_rate(device_ids, req.get("data_rate")))
+            elif self.path == "/api/fan":
+                self._json(200, set_fan(device_ids, req.get("fan")))
             elif self.path == "/api/command":
                 self._json(200, set_command(device_ids, req.get("command")))
             else:

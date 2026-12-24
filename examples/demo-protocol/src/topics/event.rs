@@ -19,6 +19,10 @@ pub enum Event {
     /// The button was pressed; the device syncs right away.
     ButtonPressed,
 
+    /// The fan output switched, from a settings update, the stored settings
+    /// at boot or the RTT console
+    Fan(crate::settings::FanMode),
+
     /// Event shared with all Jitter devices, see [sensor_link_protocol::event::Event].
     ///
     /// Untagged: serializes to the payload defined by the shared protocol, without a
@@ -30,7 +34,7 @@ pub enum Event {
 impl Event {
     pub const fn is_urgent(&self) -> bool {
         match self {
-            Event::ButtonPressed => false,
+            Event::ButtonPressed | Event::Fan(_) => false,
             Event::Common(event) => event.is_urgent(),
         }
     }
@@ -70,7 +74,7 @@ impl From<CommonEvent> for Event {
 #[cfg(all(test, feature = "use-std"))]
 mod test {
     use super::*;
-    use crate::{Microseconds, TopicPayloadSerialize, MAX_EVENT_LEN};
+    use crate::{settings::FanMode, Microseconds, TopicPayloadSerialize, MAX_EVENT_LEN};
     use sensor_link_protocol::server::parse_event;
 
     const TS: Microseconds = Microseconds(1_500_000);
@@ -101,6 +105,16 @@ mod test {
         let parsed = parse_event::<Event>(&serialized).unwrap();
         assert_eq!(parsed.ts, payload.ts);
         assert!(matches!(parsed.event, Event::ButtonPressed));
+    }
+
+    #[test]
+    fn test_fan_roundtrips() {
+        let payload = EventPayload::from_event_at(Event::Fan(FanMode::On), TS);
+        let serialized = payload.serialize_topic_payload().unwrap();
+        assert!(serialized.starts_with(br#"{"e":{"fan":"on"}"#));
+
+        let parsed = parse_event::<Event>(&serialized).unwrap();
+        assert!(matches!(parsed.event, Event::Fan(FanMode::On)));
     }
 
     #[test]

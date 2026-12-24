@@ -125,6 +125,10 @@ pub struct Board<T> {
     pub board_temperature: Adc<T>,
     /// U2 SiC473 -> +5V5, which feeds only the SL23 extension connector.
     pub rail_5v5: GpioPowerSwitch<Pin, TriggeredInputPin>,
+    /// `mod_io_16` (PE6) on the SL23 connector, J4 column `16`: the fan
+    /// output, active high. Driven low from here on; before this init the
+    /// pin floats, so the fan driver needs a pull-down.
+    pub fan: Pin,
     pub leds: Leds,
     /// The SPI1 NOR flash: settings, upload queue and firmware updates
     pub spi_flash: SPIDevice,
@@ -535,6 +539,7 @@ impl<T: MonotonicTime> Board<T> {
                     pg_pulls: power_switch::PgPullStrategy::Dynamic,
                 },
             ),
+            fan: Pin::new(Port::E, PinN::P6, PinMode::Output(PinState::Low)),
             leds,
             spi_flash: mini.spi_flash,
             internal_flash: mini.internal_flash,

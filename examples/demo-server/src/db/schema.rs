@@ -97,6 +97,7 @@ diesel::table! {
         device_id -> Text,
         data_rate -> Text,
         sync_interval_s -> Int4,
+        fan -> Text,
     }
 }
 

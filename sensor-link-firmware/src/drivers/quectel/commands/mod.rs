@@ -214,16 +214,21 @@ pub enum UrcVariant {
 
 impl UrcVariant {
     /// Timeout in ms: how long to wait for this URC to occur
-    pub fn timeout(&self) -> u32 {
+    pub const fn timeout(&self) -> u32 {
+        // The module gives up by itself first, so that its result is not lost
+        const PACKET_MS: u32 = mqtt::PACKET_TIMEOUT_S as u32 * 1000;
+        const ACKED_MS: u32 = PACKET_MS * mqtt::PACKET_TRIES as u32 + mqtt::RESULT_MARGIN_MS;
+
         match self {
-            UrcVariant::MQTTOpen => 120_000,
+            // Quectel's maximum, 120 s
+            UrcVariant::MQTTOpen => 120_000 + mqtt::RESULT_MARGIN_MS,
             UrcVariant::MQTTClose => 31_000,
-            UrcVariant::MQTTConnect => 5_000,
-            UrcVariant::MQTTDisconnect => 30_000,
-            UrcVariant::MQTTSubscribe => 15_000,
-            UrcVariant::MQTTUnsubscribe => 15_000,
+            UrcVariant::MQTTConnect => PACKET_MS + mqtt::RESULT_MARGIN_MS,
+            UrcVariant::MQTTDisconnect => 31_000,
+            UrcVariant::MQTTSubscribe => ACKED_MS,
+            UrcVariant::MQTTUnsubscribe => ACKED_MS,
             UrcVariant::MQTTReceive => 0,
-            UrcVariant::MQTTPublish => 15_000,
+            UrcVariant::MQTTPublish => ACKED_MS,
 
             // Received if modem is booted. Normally within 15 seconds after power-on, max timeout not specified by Quectel..
             UrcVariant::ModemReady => 20_000,

@@ -1,0 +1,1 @@
+- Quectel driver: the driver now waits longer than the modem's own MQTT timeouts, so it no longer gives up just before the modem reports a result. The modem gets 15 s per packet and 3 tries (`AT+QMTCFG="timeout"`), and at most 60 s for the TLS handshake with the broker. On a dead link, a failed publish or subscribe now takes up to 50 s instead of 15 s.

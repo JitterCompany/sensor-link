@@ -46,6 +46,50 @@ impl ConfigRecvMode {
     }
 }
 
+/// Seconds the module waits for the answer to one MQTT packet. Quectel's default is 5 s,
+/// which is tight on a slow link.
+pub const PACKET_TIMEOUT_S: u8 = 15;
+/// Times the module sends a packet that needs an acknowledgement
+pub const PACKET_TRIES: u8 = 3;
+/// Added to the module's own timeouts, so that its result arrives before the driver gives up
+pub const RESULT_MARGIN_MS: u32 = 5_000;
+
+#[derive(Debug, Clone, AtatCmd)]
+#[at_cmd("+QMTCFG", NoResponse, timeout_ms = 1000, termination = "\r")]
+pub struct ConfigTimeout {
+    #[at_arg(position = 0)]
+    param: String<7>, // should be "timeout",
+
+    #[at_arg(position = 1)]
+    /// Integer type. MQTT client identifier. The range is 0-5
+    pub client_idx: ContextId,
+
+    #[at_arg(position = 2)]
+    /// Timeout of the packet delivery in seconds. The range is 1-60, default 5
+    pub pkt_timeout: u8,
+
+    #[at_arg(position = 3)]
+    /// Retry times when a packet delivery times out. The range is 0-10, default 3
+    pub retry_times: u8,
+
+    #[at_arg(position = 4)]
+    /// 0 Do not report a timeout message when transmitting a packet
+    /// 1 Report it
+    pub timeout_notice: u8,
+}
+
+impl ConfigTimeout {
+    pub fn new(client_idx: ContextId) -> Self {
+        Self {
+            param: String::try_from("timeout").unwrap(),
+            client_idx,
+            pkt_timeout: PACKET_TIMEOUT_S,
+            retry_times: PACKET_TRIES,
+            timeout_notice: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, AtatCmd)]
 #[at_cmd("+QMTCFG", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct ConfigSSL {

@@ -8,6 +8,7 @@ use std::{
     future::poll_fn,
     sync::{Arc, Mutex},
     task::{Poll, Waker},
+    time::Duration,
 };
 
 use embedded_io_async::{ErrorKind, ErrorType, Read, Write};
@@ -21,6 +22,17 @@ use sensor_link_firmware::{
 /// here less, so that it stalls during `initialize()`.
 const SENT_WITHOUT_RTS: usize = 24;
 
+/// What the module sees on its RTS input
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Rts {
+    #[default]
+    Works,
+    /// Deasserted while the host has flow control on
+    DeadWhenOn,
+    /// Always deasserted: a broken line
+    Broken,
+}
+
 #[derive(Default)]
 struct Modem {
     powered: bool,
@@ -32,15 +44,24 @@ struct Modem {
     /// `AT+IFC=2,2` is active in the module
     module_flow_control: bool,
     host_flow_control: bool,
-    /// The host's RTS line never reaches the module
-    rts_dead: bool,
+    rts: Rts,
     /// Bytes left before the module notices RTS
     credit: usize,
 }
 
 impl Modem {
+    /// The module sees RTS deasserted, and acts on it
+    fn limited(&self) -> bool {
+        let deasserted = match self.rts {
+            Rts::Works => false,
+            Rts::DeadWhenOn => self.host_flow_control,
+            Rts::Broken => true,
+        };
+        deasserted && self.module_flow_control
+    }
+
     fn held(&self) -> bool {
-        self.rts_dead && self.module_flow_control && self.host_flow_control && self.credit == 0
+        self.limited() && self.credit == 0
     }
 
     fn reply(&mut self, text: &str) {
@@ -119,8 +140,7 @@ impl Read for Shared {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, ErrorKind> {
         poll_fn(|cx| {
             self.with(|modem| {
-                let limited =
-                    modem.rts_dead && modem.module_flow_control && modem.host_flow_control;
+                let limited = modem.limited();
                 let available = if limited {
                     modem.output.len().min(modem.credit)
                 } else {
@@ -231,25 +251,37 @@ async fn dead_rts_ends_without_flow_control() {
             assert!(flow_control_on(&modem.take_commands()));
         }
 
-        // RTS dies: the AT that checks flow control still passes, then the module stalls
-        modem.with(|m| m.rts_dead = true);
-        assert!(driver.initialize().await.is_err());
-        assert!(modem.with(|m| m.held() && m.host_flow_control));
-        assert!(flow_control_on(&modem.take_commands()));
+        for rts in [Rts::DeadWhenOn, Rts::Broken] {
+            // RTS dies: the AT that checks flow control still passes, then the module stalls
+            modem.with(|m| m.rts = rts);
+            assert!(driver.initialize().await.is_err());
+            assert!(modem.with(|m| m.held() && m.host_flow_control));
+            assert!(flow_control_on(&modem.take_commands()));
 
-        // It is found before the power-off, so the module still gets a clean one
-        MqttClient::disconnect(&mut driver).await.unwrap();
-        assert!(!modem.with(|m| m.host_flow_control));
-        let commands = modem.take_commands();
-        let powerdowns = commands.iter().filter(|c| *c == "AT+QPOWD=1").count();
-        assert_eq!(powerdowns, 1, "{commands:?}");
-
-        // From then on: no flow control, and the link works
-        for _ in 0..2 {
-            driver.initialize().await.unwrap();
-            assert!(!modem.with(|m| m.host_flow_control));
+            // It is found before the power-off, so the module still gets a clean one
             MqttClient::disconnect(&mut driver).await.unwrap();
-            assert!(!flow_control_on(&modem.take_commands()));
+            assert!(!modem.with(|m| m.host_flow_control));
+            let commands = modem.take_commands();
+            let powerdowns = commands.iter().filter(|c| *c == "AT+QPOWD=1").count();
+            assert_eq!(powerdowns, 1, "{commands:?}");
+
+            // From then on: no flow control, and the link works
+            for _ in 0..2 {
+                driver.initialize().await.unwrap();
+                assert!(!modem.with(|m| m.host_flow_control));
+                MqttClient::disconnect(&mut driver).await.unwrap();
+                assert!(!flow_control_on(&modem.take_commands()));
+            }
+
+            // A day later it is tried again, and stays on if RTS works by then
+            modem.with(|m| m.rts = Rts::Works);
+            tokio::time::advance(Duration::from_secs(24 * 3600)).await;
+            for _ in 0..2 {
+                driver.initialize().await.unwrap();
+                assert!(modem.with(|m| m.host_flow_control));
+                MqttClient::disconnect(&mut driver).await.unwrap();
+                assert!(flow_control_on(&modem.take_commands()));
+            }
         }
     };
     tokio::select! {

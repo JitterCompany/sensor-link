@@ -27,7 +27,7 @@ use static_cell::StaticCell;
 
 use crate::{
     drivers::{quectel::commands::mqtt::urc::MQTTReceive, ATClient},
-    monotonic_time::{delay_ms, now, FutureTimeout},
+    monotonic_time::{delay_ms, now, FutureTimeout, MonotonicInstant},
     mqtt::{Event, FileError, MqttClient, Will},
     traits::{BaudRateControl, ErrorReport, Split, Suspend, Suspendable},
 };
@@ -122,6 +122,9 @@ const RDY_DRAIN_MS: u32 = 500;
 const SWITCH_AT_ATTEMPTS: usize = 4;
 /// `AT` attempts without an answer before RTS/CTS is suspected.
 const FLOW_CONTROL_AT_ATTEMPTS: usize = 3;
+/// How long RTS/CTS stays off after it silenced the module. A module that was only busy
+/// gets it back; a dead line costs one failed session per period.
+const FLOW_CONTROL_RETRY_US: u64 = 24 * 3600 * 1_000_000;
 
 pub struct Credentials {
     pub ca_cert: &'static str,
@@ -177,13 +180,31 @@ pub struct Quectel<W: Write, R: Read + ErrorReport + Suspendable, V: ModemPower,
 }
 
 /// RTS/CTS on this link
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 enum FlowControlState {
     /// Off for now. Turned on after the baud rate switch, if the host has the pins.
     Off,
     On,
-    /// The module only answered without it: stays off until the MCU restarts
-    Failed,
+    /// The module only answered without it: stays off for [`FLOW_CONTROL_RETRY_US`]
+    Failed {
+        since: MonotonicInstant,
+    },
+}
+
+impl FlowControlState {
+    fn is_on(&self) -> bool {
+        match self {
+            Self::On => true,
+            Self::Off | Self::Failed { .. } => false,
+        }
+    }
+
+    fn may_turn_on(&self) -> bool {
+        match self {
+            Self::Off | Self::On => true,
+            Self::Failed { since } => since.elapsed_us() >= FLOW_CONTROL_RETRY_US,
+        }
+    }
 }
 
 /// Progress of a file download that is fetched in slices via HTTP range requests.
@@ -302,7 +323,7 @@ where
         };
         // The module forgets AT+IFC on a power cycle, and may have rebooted on its own
         let host_flow_control = self.uart.set_flow_control(false);
-        if self.flow_control == FlowControlState::On {
+        if self.flow_control.is_on() {
             self.flow_control = FlowControlState::Off;
         }
         self.find_baudrate(boot_timeout_ms).await?;
@@ -322,7 +343,7 @@ where
             }
         }
         self.switch_baudrate(module).await?;
-        if host_flow_control && self.flow_control != FlowControlState::Failed {
+        if host_flow_control && self.flow_control.may_turn_on() {
             self.enable_flow_control().await;
         }
 
@@ -524,28 +545,30 @@ where
     }
 
     /// Find out if RTS/CTS silenced the module: it does not answer with flow control
-    /// on, and does once the host turns it off. Flow control then stays off until the
-    /// MCU restarts. Without this check every reconnect would end in the same silence.
+    /// on, and does without it. Flow control then stays off for a day. Without this check
+    /// every reconnect would end in the same silence.
     ///
     /// Call before `AT+QPOWD`: a module that is off answers in neither state.
     async fn check_flow_control(&mut self) {
-        if self.flow_control != FlowControlState::On || self.answers(FLOW_CONTROL_AT_ATTEMPTS).await
-        {
+        if !self.flow_control.is_on() || self.answers(FLOW_CONTROL_AT_ATTEMPTS).await {
             return;
         }
 
         self.uart.set_flow_control(false);
         self.flow_control = FlowControlState::Off;
-        if !self.answers(FLOW_CONTROL_AT_ATTEMPTS).await {
+        let host_side = self.answers(FLOW_CONTROL_AT_ATTEMPTS).await;
+        // RTS only holds back what the module sends, so it can still read this. That helps
+        // if the line is broken, and stays deasserted for the module in both host states.
+        if let Err(err) = self.client.send(&set_flow_control(FlowControl::None)).await {
+            log::warn!(target: "quectel", "AT+IFC=0,0 failed: {err:?}");
+        }
+        if !host_side && !self.answers(FLOW_CONTROL_AT_ATTEMPTS).await {
             log::warn!(target: "quectel", "No answer, with or without RTS/CTS");
             return;
         }
 
-        log::error!(target: "quectel", "Module only answers without RTS/CTS: flow control stays off");
-        self.flow_control = FlowControlState::Failed;
-        if let Err(err) = self.client.send(&set_flow_control(FlowControl::None)).await {
-            log::warn!(target: "quectel", "AT+IFC=0,0 failed: {err:?}");
-        }
+        log::error!(target: "quectel", "Module only answers without RTS/CTS: flow control off for a day");
+        self.flow_control = FlowControlState::Failed { since: now() };
     }
 
     /// Whether the module answers one of `attempts` times `AT`

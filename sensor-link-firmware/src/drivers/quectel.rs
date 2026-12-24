@@ -236,7 +236,7 @@ where
         credentials: Credentials,
     ) -> (Self, QuectelBackend<R>) {
         let ingress = Ingress::new(
-            DefaultDigester::<Urc>::default(),
+            digester(),
             INGRESS_BUF.init([0; INGRESS_BUF_SIZE]),
             &RES_SLOT,
             &URC_CHANNEL,

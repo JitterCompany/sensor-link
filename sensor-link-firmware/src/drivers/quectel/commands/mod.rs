@@ -203,7 +203,9 @@ fn sized_response(buf: &[u8]) -> Result<(&[u8], usize), ParseError> {
         + b"\r\n".len();
     let (data, len) = data_header(&buf[start..]).map_err(|_| ParseError::NoMatch)?;
 
-    let end = buf.len() - data.len() + len;
+    let end = (buf.len() - data.len())
+        .checked_add(len)
+        .ok_or(ParseError::Incomplete)?;
     let after = buf.get(end..).ok_or(ParseError::Incomplete)?;
     if let Some(ok) = END.iter().find(|ok| after.starts_with(ok)) {
         Ok((&buf[start..end], end + ok.len()))
@@ -232,7 +234,7 @@ fn number(digits: &[u8]) -> usize {
     core::str::from_utf8(digits)
         .ok()
         .and_then(|digits| digits.parse().ok())
-        .unwrap_or(usize::MAX / 2)
+        .unwrap_or(usize::MAX)
 }
 
 /// Matches the `>` with which a module asks for data: on a line of its own.
@@ -670,6 +672,19 @@ mod read_boundaries {
         output.extend(message_response(b"on"));
         let message = receive(&[&output]).parse(&RECEIVE).unwrap();
         assert_eq!(message.payload.bytes.as_slice(), b"on");
+    }
+
+    #[test]
+    fn huge_length_is_incomplete() {
+        for len in [format!("{}", usize::MAX), format!("{}0", usize::MAX)] {
+            for output in [
+                format!("\r\nCONNECT {len}\r\nabcd\r\nOK\r\n"),
+                format!("\r\n+QMTRECV: 1,7,\"t/cmd\",{len},\"abcd\"\r\n\r\nOK\r\n"),
+            ] {
+                let result = sized_response(output.as_bytes());
+                assert!(matches!(result, Err(ParseError::Incomplete)), "{output:?}");
+            }
+        }
     }
 
     /// Bytes got lost. No response, until later output shows that the length is wrong.

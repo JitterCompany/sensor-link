@@ -144,7 +144,8 @@ impl timer_queue::MonotonicDriver for Mono {
     }
 
     fn clear_compare_flag(&self) {
-        unsafe { modify_reg!(tim5, TIM5, SR, CC1IF: 0) }
+        // Writing 1 leaves a flag alone. A read-modify-write could clear a UIF set in between.
+        unsafe { write_reg!(tim5, TIM5, SR, !tim5::SR::CC1IF::mask) }
     }
 
     fn pend_interrupt(&self) {
@@ -155,7 +156,8 @@ impl timer_queue::MonotonicDriver for Mono {
         // Clear update flag if it was set
         unsafe {
             if read_reg!(tim5, TIM5, SR, UIF == 1) {
-                modify_reg!(tim5, TIM5, SR, UIF: 0);
+                // No read-modify-write, see `clear_compare_flag`
+                write_reg!(tim5, TIM5, SR, !tim5::SR::UIF::mask);
                 TIMER_OVERFLOWS.fetch_add(1, Ordering::SeqCst);
                 let compare = load_next_compare();
                 self.set_match_value(compare);

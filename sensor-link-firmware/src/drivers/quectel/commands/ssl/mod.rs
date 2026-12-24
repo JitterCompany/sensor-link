@@ -3,7 +3,7 @@ use atat::{atat_derive::AtatCmd, serde_at::HexStr};
 use heapless::String;
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+QSSLCFG", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+QSSLCFG", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct SSLCFGFile {
     #[at_arg(position = 0)]
     param: String<12>, // should be "cacert", "clientcert", or "clientkey",
@@ -40,7 +40,7 @@ impl SSLCFGFile {
 }
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+QSSLCFG", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+QSSLCFG", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct SSLCFG {
     #[at_arg(position = 0)]
     /// should be "sslversion", "seclevel", "ignorelocaltime" or "negotiatetime"
@@ -105,7 +105,7 @@ impl SSLCFG {
 /// NOTE: this command cannot be used until https://github.com/BlackbirdHQ/atat/issues/166
 /// is implemented.
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+QSSLCFG", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+QSSLCFG", NoResponse, timeout_ms = 1000, termination = "\r")]
 #[allow(dead_code)] // unused command, kept for reference (see NOTE above)
 pub struct SSLCFGCiphersuite {
     #[at_arg(position = 0)]
@@ -142,7 +142,7 @@ impl SSLCFGCiphersuite {
 #[at_cmd(
     "+QSSLCFG=\"ciphersuite\",2,0xFFFF",
     NoResponse,
-    timeout_ms = 300,
+    timeout_ms = 1000,
     termination = "\r"
 )]
 pub struct SSLCFGCiphersuiteFixed;
@@ -151,7 +151,7 @@ pub struct SSLCFGCiphersuiteFixed;
 #[at_cmd(
     "+QSSLCFG=\"ciphersuite\",1,0xFFFF",
     NoResponse,
-    timeout_ms = 300,
+    timeout_ms = 1000,
     termination = "\r"
 )]
 pub struct SSLCFGCiphersuiteFixed1;

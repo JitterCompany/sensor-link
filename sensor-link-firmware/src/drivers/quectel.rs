@@ -120,6 +120,8 @@ const POWERED_DOWN_SETTLE_MS: u32 = 3_000;
 const RDY_DRAIN_MS: u32 = 500;
 /// AT attempts at a new baud rate before it counts as failed.
 const SWITCH_AT_ATTEMPTS: usize = 4;
+/// `AT` attempts without an answer before RTS/CTS is suspected.
+const FLOW_CONTROL_AT_ATTEMPTS: usize = 3;
 
 pub struct Credentials {
     pub ca_cert: &'static str,
@@ -149,6 +151,7 @@ pub struct Quectel<W: Write, R: Read + ErrorReport + Suspendable, V: ModemPower,
     module: Option<Module>,
     /// Rates that could not be proven since the MCU started
     failed_baudrates: Vec<u32, 3>,
+    flow_control: FlowControlState,
 
     credentials: Credentials,
 
@@ -171,6 +174,16 @@ pub struct Quectel<W: Write, R: Read + ErrorReport + Suspendable, V: ModemPower,
 
     /// URC that needs to be handled
     urc: Option<Urc>,
+}
+
+/// RTS/CTS on this link
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlowControlState {
+    /// Off for now. Turned on after the baud rate switch, if the host has the pins.
+    Off,
+    On,
+    /// The module only answered without it: stays off until the MCU restarts
+    Failed,
 }
 
 /// Progress of a file download that is fetched in slices via HTTP range requests.
@@ -263,6 +276,7 @@ where
                 baudrate_determined: None,
                 module: None,
                 failed_baudrates: Vec::new(),
+                flow_control: FlowControlState::Off,
                 credentials,
 
                 packets_missed: false,
@@ -288,6 +302,9 @@ where
         };
         // The module forgets AT+IFC on a power cycle, and may have rebooted on its own
         let host_flow_control = self.uart.set_flow_control(false);
+        if self.flow_control == FlowControlState::On {
+            self.flow_control = FlowControlState::Off;
+        }
         self.find_baudrate(boot_timeout_ms).await?;
         if booting {
             // RDY came at the rate the module answers at, or was lost at another rate.
@@ -305,7 +322,7 @@ where
             }
         }
         self.switch_baudrate(module).await?;
-        if host_flow_control {
+        if host_flow_control && self.flow_control != FlowControlState::Failed {
             self.enable_flow_control().await;
         }
 
@@ -451,14 +468,7 @@ where
 
         // The first one or two commands after a rate change can be lost (seen on
         // the EG915N). Poll AT a few times, then prove the rate with a longer reply.
-        let mut answers = false;
-        for _ in 0..SWITCH_AT_ATTEMPTS {
-            if self.client.send(&general::AT).await.is_ok() {
-                answers = true;
-                break;
-            }
-        }
-        let proven = answers
+        let proven = self.answers(SWITCH_AT_ATTEMPTS).await
             && self
                 .client
                 .send(&general::IdentificationInformation)
@@ -487,7 +497,9 @@ where
 
     /// Turn on RTS/CTS for this power-on only. It is never stored with `AT&W`: firmware
     /// without flow control must still find a working module after a power cycle.
-    /// Back to no flow control if the module stops answering.
+    /// Back to no flow control if the module stops answering. An answer here does not
+    /// prove RTS: with RTS stuck off the EG915N still sends about 1 kB before it stops.
+    /// [`Self::check_flow_control`] finds that case.
     async fn enable_flow_control(&mut self) {
         if let Err(err) = self
             .client
@@ -500,6 +512,7 @@ where
         self.uart.set_flow_control(true);
         if self.client.send(&general::AT).await.is_ok() {
             log::info!(target: "quectel", "RTS/CTS flow control on");
+            self.flow_control = FlowControlState::On;
             return;
         }
 
@@ -508,6 +521,41 @@ where
         if let Err(err) = self.client.send(&set_flow_control(FlowControl::None)).await {
             log::error!(target: "quectel", "AT+IFC=0,0 failed: {err:?}");
         }
+    }
+
+    /// Find out if RTS/CTS silenced the module: it does not answer with flow control
+    /// on, and does once the host turns it off. Flow control then stays off until the
+    /// MCU restarts. Without this check every reconnect would end in the same silence.
+    ///
+    /// Call before `AT+QPOWD`: a module that is off answers in neither state.
+    async fn check_flow_control(&mut self) {
+        if self.flow_control != FlowControlState::On || self.answers(FLOW_CONTROL_AT_ATTEMPTS).await
+        {
+            return;
+        }
+
+        self.uart.set_flow_control(false);
+        self.flow_control = FlowControlState::Off;
+        if !self.answers(FLOW_CONTROL_AT_ATTEMPTS).await {
+            log::warn!(target: "quectel", "No answer, with or without RTS/CTS");
+            return;
+        }
+
+        log::error!(target: "quectel", "Module only answers without RTS/CTS: flow control stays off");
+        self.flow_control = FlowControlState::Failed;
+        if let Err(err) = self.client.send(&set_flow_control(FlowControl::None)).await {
+            log::warn!(target: "quectel", "AT+IFC=0,0 failed: {err:?}");
+        }
+    }
+
+    /// Whether the module answers one of `attempts` times `AT`
+    async fn answers(&mut self, attempts: usize) -> bool {
+        for _ in 0..attempts {
+            if self.client.send(&general::AT).await.is_ok() {
+                return true;
+            }
+        }
+        false
     }
 
     async fn try_autodetect_apn(&mut self) {
@@ -1634,6 +1682,7 @@ where
     /// If this fails, the function returns an error. Note that such error
     /// does not imply that the network is still connected.
     pub async fn disconnect(&mut self) -> Result<(), Error<atat::Error>> {
+        self.check_flow_control().await;
         self.disconnect_mqtt().await.ok();
 
         // Try to deactivate the PDP context
@@ -1652,6 +1701,8 @@ where
     /// Note: after this, it is best to construct a new EC25 instance before re-initializing.
     /// There may be residual state that is not properly reset such as in the QuectelBackend..
     pub async fn deinitialize(&mut self) {
+        self.check_flow_control().await;
+
         // Quectel: after AT+QPOWD send nothing else, wait for POWERED DOWN, then
         // 3 s more. Cut the supply anyway after 65 s.
         let started = now();

@@ -20,16 +20,16 @@ pub struct AT;
 pub struct CPIN;
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+CIMI", CIMIResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+CIMI", CIMIResponse, timeout_ms = 1000, termination = "\r")]
 pub struct CIMI;
 
 /// Read Network Registration Service
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+CREG?", Registration, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+CREG?", Registration, timeout_ms = 1000, termination = "\r")]
 pub struct CREGQuery;
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+CREG", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+CREG", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct CREG {
     #[at_arg(position = 0)]
     n: u8,
@@ -49,11 +49,11 @@ impl CREG {
 }
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+CEREG?", Registration, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+CEREG?", Registration, timeout_ms = 1000, termination = "\r")]
 pub struct CEREGQuery;
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+CEREG", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+CEREG", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct CEREG {
     #[at_arg(position = 0)]
     n: u8,
@@ -140,7 +140,7 @@ impl PowerDown {
 
 /// 6.3 AT+CSQ Signal Quality Report
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+CSQ", SignalQualityReport, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+CSQ", SignalQualityReport, timeout_ms = 1000, termination = "\r")]
 pub struct GetSignalQuality;
 
 /// AT+QCCID Read the ICCID of the SIM
@@ -148,7 +148,7 @@ pub struct GetSignalQuality;
 #[at_cmd(
     "+QCCID",
     SimIccid,
-    timeout_ms = 300,
+    timeout_ms = 1000,
     parse = parse_sim_iccid,
     termination = "\r"
 )]
@@ -159,14 +159,14 @@ pub struct GetSimIccid;
 #[at_cmd(
     "+QENG=\"servingcell\"",
     ServingCell,
-    timeout_ms = 300,
+    timeout_ms = 1000,
     parse = parse_serving_cell,
     termination = "\r"
 )]
 pub struct GetServingCell;
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+IPR", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+IPR", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct SetBaudRate {
     pub rate: u32,
 }
@@ -181,7 +181,7 @@ pub enum FlowControl {
 
 /// `AT+IFC`: flow control of both directions. Not stored unless `AT&W` follows.
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+IFC", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+IFC", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct SetFlowControl {
     /// How the host stops the module from sending: RTS
     pub dce_by_dte: FlowControl,
@@ -190,7 +190,7 @@ pub struct SetFlowControl {
 }
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("&W", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("&W", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct StoreBaudrate;
 
 #[cfg(test)]

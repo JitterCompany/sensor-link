@@ -119,10 +119,11 @@ const POWERED_DOWN_SETTLE_MS: u32 = 3_000;
 /// After the module answered during boot: how long its RDY may still be in flight.
 const RDY_DRAIN_MS: u32 = 500;
 /// A module sends a response without pauses. After this long without a byte, the rest of
-/// a partial one is lost. Shorter than any command timeout, so it is gone before the
-/// next command.
+/// a partial one is lost. The commands with a sized response wait longer than this, so
+/// it is gone before the next command.
 const PARTIAL_RESPONSE_MS: u32 = 500;
-const _: () = assert!(<general::AT as atat::AtatCmd>::MAX_TIMEOUT_MS > PARTIAL_RESPONSE_MS);
+const _: () = assert!(<file::Read as atat::AtatCmd>::MAX_TIMEOUT_MS > PARTIAL_RESPONSE_MS);
+const _: () = assert!(<mqtt::Receive as atat::AtatCmd>::MAX_TIMEOUT_MS > PARTIAL_RESPONSE_MS);
 /// AT attempts at a new baud rate before it counts as failed.
 const SWITCH_AT_ATTEMPTS: usize = 4;
 

@@ -1,10 +1,10 @@
 //! Quectel modem driver (EC21/EC25/EG915N)
 
-mod apn;
-mod commands;
+pub(crate) mod apn;
+pub(crate) mod commands;
 mod config;
-mod module;
-mod power;
+pub(crate) mod module;
+pub(crate) mod power;
 mod types;
 
 use core::{

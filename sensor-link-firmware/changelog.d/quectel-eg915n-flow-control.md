@@ -1,0 +1,2 @@
+- Quectel driver: if RTS/CTS silences the module, the driver now finds out and keeps flow control off until the MCU restarts. The EG915N still answers a few commands with RTS stuck off, so the check after `AT+IFC=2,2` did not see it and the driver looped through power cycles.
+- Quectel driver: commands with a 300 ms timeout now get 1 s. Modules answer later than Quectel's value now and then, for example `AT&W` on the EG915N.

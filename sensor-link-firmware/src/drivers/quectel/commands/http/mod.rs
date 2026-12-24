@@ -8,7 +8,7 @@ use crate::drivers::quectel::ContextId;
 use super::{file::Filename, NoResponse};
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+QHTTPCFG", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+QHTTPCFG", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct ConfigContext {
     #[at_arg(position = 0)]
     param: String<15>, // should be "contextid" or "sslctxid",
@@ -31,7 +31,7 @@ impl ConfigContext {
 }
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+QHTTPCFG", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+QHTTPCFG", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct ConfigResponseHeader {
     #[at_arg(position = 0)]
     param: String<15>, // should be "responseheader",
@@ -48,7 +48,7 @@ impl ConfigResponseHeader {
 }
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+QHTTPCFG", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+QHTTPCFG", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct ConfigRequestHeader {
     #[at_arg(position = 0)]
     param: String<15>, // should be "requestheader",
@@ -65,7 +65,7 @@ impl ConfigRequestHeader {
 }
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+QHTTPURL", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+QHTTPURL", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct URL {
     #[at_arg(position = 0)]
     /// The length of URL. The range is 1-2048. Unit: byte.
@@ -76,7 +76,7 @@ pub struct URL {
 }
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+QHTTPGET", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+QHTTPGET", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct GET {
     /// The range is 1-65535, and the default value is 60. Unit: second.
     /// It is used to configure the timeout for the HTTP(S) GET response
@@ -112,7 +112,7 @@ pub struct Stop;
 
 /// Write GET response to a file on the modem.
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+QHTTPREADFILE", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+QHTTPREADFILE", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct ReadFile {
     /// File name. The maximum length of the file name is 80 bytes.
     pub file_name: Filename,

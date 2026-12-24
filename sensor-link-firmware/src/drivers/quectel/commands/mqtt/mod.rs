@@ -15,7 +15,7 @@ use super::{super::types::ContextId, NoResponse};
 // Therefore it makes sense to define a seperate struct for each param that we want to configure.
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+QMTCFG", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+QMTCFG", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct ConfigRecvMode {
     #[at_arg(position = 0)]
     param: String<9>, // should be "recv/mode",
@@ -47,7 +47,7 @@ impl ConfigRecvMode {
 }
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+QMTCFG", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+QMTCFG", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct ConfigSSL {
     #[at_arg(position = 0)]
     param: String<3>, // should be "ssl",
@@ -78,7 +78,7 @@ impl ConfigSSL {
 }
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+QMTCFG", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+QMTCFG", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct ConfigSession {
     #[at_arg(position = 0)]
     param: String<7>, // should be "session",
@@ -106,7 +106,7 @@ impl ConfigSession {
 }
 
 #[derive(Debug, Clone, AtatCmd)]
-#[at_cmd("+QMTCFG", NoResponse, timeout_ms = 300, termination = "\r")]
+#[at_cmd("+QMTCFG", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct ConfigWill {
     #[at_arg(position = 0)]
     param: String<4>, // should be "will",

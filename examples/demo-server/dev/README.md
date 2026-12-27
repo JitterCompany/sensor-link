@@ -9,6 +9,7 @@ services.
 | MQTT broker | `localhost:1884` | plain, anonymous |
 | TimescaleDB | `localhost:5433` | db `demo`, user/password `demo`/`demo` |
 | Firmware files | `localhost:8089/fw/` | serves `dev/firmwares/` |
+| db-admin | `localhost:8088` | see [../tools/db-admin/](../tools/db-admin/) |
 | HTTP API | `localhost:8087` | `cargo run` on the host |
 
 ## Run

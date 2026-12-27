@@ -16,7 +16,11 @@ pub mod tcpip;
 
 use core::fmt::Debug;
 
-use atat::atat_derive::{AtatResp, AtatUrc};
+use atat::{
+    atat_derive::{AtatResp, AtatUrc},
+    digest::ParseError,
+    DefaultDigester,
+};
 
 #[derive(Debug, Clone, AtatResp)]
 pub struct NoResponse;
@@ -164,6 +168,25 @@ impl atat::Parser for Urc {
             return Err(atat::digest::ParseError::NoMatch);
         }
         Ok((line, len))
+    }
+}
+
+/// The digester for a Quectel module's output.
+pub fn digester() -> DefaultDigester<Urc> {
+    DefaultDigester::new().with_custom_prompt(data_prompt)
+}
+
+/// Matches the `>` with which a module asks for data: on a line of its own.
+///
+/// atat's generic match also takes a buffer that merely ends in `>` or `@`. A UART read
+/// can end on such a byte of a payload, and the rest of the response is then lost.
+/// `Incomplete` keeps the generic match from running.
+fn data_prompt(buf: &[u8]) -> Result<(u8, usize), ParseError> {
+    let is_read_response = buf.starts_with(b"\r\n+QMTRECV:") || buf.starts_with(b"\r\nCONNECT ");
+    match buf.trim_ascii_end() {
+        [.., b'\n', b'>'] | [b'>'] if !is_read_response => Ok((b'>', buf.len())),
+        [.., b'>' | b'@'] => Err(ParseError::Incomplete),
+        _ => Err(ParseError::NoMatch),
     }
 }
 
@@ -319,16 +342,13 @@ mod test {
             }
         };
         println!("Swallowed: {}", swallowed);
-        println!("rest: {:?}", input.split_at(swallowed).1);
-
-        let rest = String::from(
-            "+QMTRECV: 1,0,\"t/dev/commands\",16,\"{\"cmd\": \"blink\"}\"\r\n\r\nOK\r\n",
-        );
+        let rest = input.split_at(swallowed).1;
+        println!("rest: {rest:?}");
 
         let res = digester.digest(rest.as_bytes());
 
         match res {
-            (DigestResult::Response(bytes), swallowed) => {
+            (DigestResult::Response(Ok(_)), _) => {
                 println!("rest recognized as Response");
             }
             res => {
@@ -424,6 +444,139 @@ mod qmtrecv_classification {
                 assert_eq!(notify.recv_id, 3);
             }
             res => panic!("not a URC: {res:?}"),
+        }
+    }
+}
+
+/// Modem output through the real ingress, cut into UART reads at any byte.
+#[cfg(test)]
+mod read_boundaries {
+    use super::*;
+    use crate::drivers::quectel::ContextId;
+    use atat::{AtatCmd, AtatIngress, Error, Ingress, Response, ResponseSlot, UrcChannel};
+
+    const BUF_SIZE: usize = 2048;
+
+    const RECEIVE: mqtt::Receive = mqtt::Receive {
+        client_idx: ContextId(1),
+        recv_id: Some(0),
+    };
+
+    struct Received {
+        response: Option<Response<BUF_SIZE>>,
+        /// Slots of the `+QMTRECV` notifications
+        notified: Vec<u8>,
+    }
+
+    impl Received {
+        fn parse<C: AtatCmd>(&self, cmd: &C) -> Result<C::Response, Error> {
+            cmd.parse(self.response.as_ref().expect("no response").into())
+        }
+    }
+
+    fn receive(reads: &[&[u8]]) -> Received {
+        let slot = ResponseSlot::<BUF_SIZE>::new();
+        let urcs = UrcChannel::<Urc, 8, 1>::new();
+        let mut subscription = urcs.subscribe().unwrap();
+        let mut buf = [0; BUF_SIZE];
+        let mut ingress = Ingress::new(digester(), &mut buf, &slot, &urcs);
+        for read in reads {
+            ingress.try_write(read).unwrap();
+        }
+
+        let response = slot.try_get().map(|guard| guard.borrow().clone());
+        let notified = core::iter::from_fn(|| subscription.try_next_message_pure())
+            .map(|urc| match urc {
+                Urc::MQTTReceive(notification) => notification.recv_id,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        Received { response, notified }
+    }
+
+    fn message_response(payload: &[u8]) -> Vec<u8> {
+        let mut line = format!("\r\n+QMTRECV: 1,7,\"t/cmd\",{},\"", payload.len()).into_bytes();
+        line.extend(payload);
+        line.extend(b"\"\r\n\r\nOK\r\n");
+        line
+    }
+
+    #[test]
+    fn message_survives_any_split() {
+        let payloads: [&[u8]; 5] = [
+            b"abc>def@ghi",
+            b">",
+            b"line\r\n> quoted\r\n@ \"x\", y",
+            b"@@>> \r\n",
+            &[0x3e, 0x40, 0x00, 0xff, 0x0d, 0x0a, 0x3e, 0x20],
+        ];
+        for payload in payloads {
+            let output = message_response(payload);
+            for cut in 0..=output.len() {
+                let (first, second) = output.split_at(cut);
+                let received = receive(&[first, second]);
+                let message = received.parse(&RECEIVE).unwrap_or_else(|err| {
+                    panic!("{err:?}, cut after {:?}", crate::utils::LossyStr(first))
+                });
+                assert_eq!(message.payload.bytes.as_slice(), payload);
+                assert!(received.notified.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn file_read_survives_any_split() {
+        let output = b"\r\nCONNECT 9\r\nab>c@\r\n>d\r\nOK\r\n";
+        let cmd = file::Read { handle: 1, len: 9 };
+        for cut in 0..=output.len() {
+            let (first, second) = output.split_at(cut);
+            let content = receive(&[first, second]).parse(&cmd).unwrap();
+            assert_eq!(content.bytes.as_slice(), b"ab>c@\r\n>d");
+        }
+    }
+
+    /// A message that arrives while another one is read keeps its own notification.
+    #[test]
+    fn notification_around_a_read() {
+        let notification = b"\r\n+QMTRECV: 1,3\r\n".as_slice();
+        let response = message_response(b"on");
+        for output in [
+            [notification, &response].concat(),
+            [&response, notification].concat(),
+        ] {
+            for cut in 0..=output.len() {
+                let (first, second) = output.split_at(cut);
+                let received = receive(&[first, second]);
+                let message = received.parse(&RECEIVE).unwrap();
+                assert_eq!(message.payload.bytes.as_slice(), b"on");
+                assert_eq!(received.notified, [3]);
+            }
+        }
+    }
+
+    #[test]
+    fn data_prompt_is_found() {
+        // An unknown URC stays in the buffer until the next response
+        for output in ["\r\n> ", "\r\n>", "\r\n+QUSIM: 1\r\n\r\n> "] {
+            assert_eq!(
+                receive(&[output.as_bytes()]).response,
+                Some(Response::Prompt(b'>')),
+                "{output:?}"
+            );
+        }
+        let refused = receive(&[b"\r\n+CME ERROR: 3\r\n"]);
+        assert_eq!(refused.response, Some(Response::CmeError(3)));
+    }
+
+    /// Bytes got lost, or the payload holds an `OK` line: an error, not a panic.
+    #[test]
+    fn short_message_is_an_error() {
+        for output in [
+            message_response(b"a\r\nOK\r\nb"),
+            b"\r\n+QMTRECV: 1,7,\"t/cmd\",20,\"short\"\r\n\r\nOK\r\n".to_vec(),
+        ] {
+            let result = receive(&[&output]).parse(&RECEIVE);
+            assert!(matches!(result, Err(Error::Parse)), "{result:?}");
         }
     }
 }

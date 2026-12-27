@@ -1,4 +1,8 @@
-use demo_protocol::{cmd::Cmd, fwupdate::FWChunk, settings::Settings};
+use demo_protocol::{
+    cmd::Cmd,
+    fwupdate::FWChunk,
+    settings::{FanMode, Settings},
+};
 use sensor_link_firmware::sensor_link_protocol::event::CellInfo;
 
 use crate::logic::{
@@ -56,6 +60,7 @@ pub enum Status {
     WatchdogHungry,
     ChannelStatus(AllChannelStatus),
     CellInfo(CellInfo),
+    Fan(FanMode),
 }
 
 /// Generic Signal
@@ -155,6 +160,7 @@ impl From<crate::logic::signal::Signal> for Signal {
             Sig::Common(CommonSignal::CellInfo(cell)) => {
                 Signal::StateIndependent(Status::CellInfo(cell))
             }
+            Sig::Fan(mode) => Signal::StateIndependent(Status::Fan(mode)),
         }
     }
 }

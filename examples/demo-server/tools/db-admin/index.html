@@ -138,6 +138,14 @@
       <select id="data-rate"></select>
     </label>
     <button class="primary" id="apply-data-rate" disabled>Apply data rate</button>
+    <label>fan
+      <select id="fan">
+        <option value="">— pick —</option>
+        <option value="off">off</option>
+        <option value="on">on</option>
+      </select>
+    </label>
+    <button class="primary" id="apply-fan" disabled>Apply fan</button>
     <label>command
       <select id="command">
         <option value="">— pick a command —</option>
@@ -155,7 +163,7 @@
     <thead><tr>
       <th></th><th>ID</th><th>Type</th><th>Online</th>
       <th>Pending command</th>
-      <th>Last contact</th><th>Sync interval</th><th>Data rate</th><th>Settings</th><th>Reported version</th>
+      <th>Last contact</th><th>Sync interval</th><th>Data rate</th><th>Fan</th><th>Settings</th><th>Reported version</th>
       <th>Marked for update</th>
     </tr></thead>
     <tbody id="devices"></tbody>
@@ -289,6 +297,9 @@ function render() {
       <td class="mono">${d.data_rate == null
         ? '<span class="muted">(no settings)</span>'
         : esc(d.data_rate)}</td>
+      <td class="mono">${d.fan == null
+        ? '<span class="muted">(no settings)</span>'
+        : esc(d.fan)}</td>
       <td>${settings}</td>
       <td class="mono">${esc(versionText(d.version))}</td>
       <td>${mark}</td>
@@ -310,6 +321,7 @@ function render() {
   $('apply').textContent = any ? `Apply to ${selected.size} selected` : 'Apply to selected';
   $('apply-sync').disabled = !any || syncIntervalInput() == null;
   $('apply-data-rate').disabled = !any || !$('data-rate').value;
+  $('apply-fan').disabled = !any || !$('fan').value;
   $('apply-command').disabled = !any || !$('command').value;
   // The firmware applier acts on the devices table a panel up, so say so.
   $('fw-selection').textContent = any
@@ -462,6 +474,37 @@ async function applyDataRate() {
   }
 }
 
+async function applyFan() {
+  const fan = $('fan').value;
+  if (!fan) {
+    setStatus('pick off or on', 'err');
+    return;
+  }
+  const ids = [...selected];
+  const picked = devices.filter(d => selected.has(d.id));
+  const fresh = picked.filter(d => d.fan == null);
+
+  if (!confirm(`Switch the fan ${fan} on ${ids.length} device(s)?\n\n` +
+      picked.map(d => `· ${d.id}: ${d.fan ?? 'no settings yet'} → ${fan}`).join('\n') +
+      (fresh.length ? `\n\n${fresh.length} device(s) have no settings row yet; one is created with the default sync interval and data rate.` : ''))) return;
+
+  setStatus('applying…');
+  try {
+    const res = await fetch('/api/fan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device_ids: ids, fan }),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const { updated } = await res.json();
+    // After `load()`, which ends by clearing the status line it shares.
+    await load();
+    setStatus(`fan set ${fan} on ${updated} device(s)`, 'ok');
+  } catch (e) {
+    setStatus('update failed: ' + e.message, 'err');
+  }
+}
+
 async function applyCommand() {
   const command = $('command').value;
   if (!command) {
@@ -493,6 +536,8 @@ $('sync-interval').addEventListener('input', render);
 $('apply-sync').addEventListener('click', applySyncInterval);
 $('data-rate').addEventListener('change', render);
 $('apply-data-rate').addEventListener('click', applyDataRate);
+$('fan').addEventListener('change', render);
+$('apply-fan').addEventListener('click', applyFan);
 $('command').addEventListener('change', render);
 $('apply-command').addEventListener('click', applyCommand);
 

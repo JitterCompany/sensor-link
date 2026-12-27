@@ -26,6 +26,16 @@ pub enum DataRate {
     _1SPH,
 }
 
+/// The fan output on the SL23 connector (`IO_16`)
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "use-std", derive(Hash))]
+#[serde(rename_all = "lowercase")]
+pub enum FanMode {
+    #[default]
+    Off,
+    On,
+}
+
 /// Device operational settings.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[cfg_attr(feature = "use-std", derive(Hash))]
@@ -37,6 +47,10 @@ pub struct Settings {
     /// Sync interval in seconds; The maximum interval between status updates.
     #[serde(rename = "sync")]
     pub sync_interval_s: i32,
+
+    /// Absent in settings from a server that predates the fan: off
+    #[serde(default)]
+    pub fan: FanMode,
 
     /// Hash of the settings. Used to detect changes.
     #[serde(rename = "h")]
@@ -65,6 +79,7 @@ mod tests {
         let settings = Settings {
             data_rate: DataRate::_1SPS,
             sync_interval_s: 900,
+            fan: FanMode::On,
             hash: 42,
         };
 
@@ -72,5 +87,12 @@ mod tests {
         let decoded: Settings = parse_json_payload(encoded.as_slice()).unwrap();
 
         assert_eq!(settings, decoded);
+    }
+
+    #[test]
+    fn settings_without_fan_decode_as_fan_off() {
+        let json = br#"{"data_rate":"_1spm","sync":900,"h":42}"#;
+        let decoded: Settings = parse_json_payload(json).unwrap();
+        assert_eq!(decoded.fan, FanMode::Off);
     }
 }

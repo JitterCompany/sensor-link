@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use demo_protocol::{
     data::std::Data,
     online::Online,
-    settings::{DataRate, Settings},
+    settings::{DataRate, FanMode, Settings},
     status::{DeviceStatus as ProtocolDeviceStatus, Status as BaseStatus},
     DeviceType, EventPayload,
 };
@@ -327,6 +327,8 @@ pub(crate) struct DeviceSettingsRow {
     #[diesel(deserialize_as = String)]
     pub data_rate: DbText<DataRate>,
     pub sync_interval_s: i32,
+    #[diesel(deserialize_as = String)]
+    pub fan: DbText<FanMode>,
 }
 
 impl From<DeviceSettingsRow> for Settings {
@@ -338,6 +340,7 @@ impl From<DeviceSettingsRow> for Settings {
         Self {
             data_rate: row.data_rate.0,
             sync_interval_s: row.sync_interval_s,
+            fan: row.fan.0,
             hash: 0,
         }
     }
@@ -677,7 +680,10 @@ mod device_online_event_tests {
 
 #[cfg(test)]
 mod device_event_tests {
-    use demo_protocol::event::{CommonEvent, Event};
+    use demo_protocol::{
+        event::{CommonEvent, Event},
+        settings::FanMode,
+    };
 
     use super::*;
 
@@ -696,6 +702,13 @@ mod device_event_tests {
         assert_eq!(row.message, None);
         assert_eq!(row.device_id, "DEMO-0002");
         assert_eq!(row.time.timestamp_millis(), 1_727_000_000_000);
+    }
+
+    #[test]
+    fn fan_event_stores_the_mode_as_message() {
+        let row = row(Event::Fan(FanMode::On));
+        assert_eq!(row.event, "fan");
+        assert_eq!(row.message.as_deref(), Some("on"));
     }
 
     #[test]

@@ -44,6 +44,8 @@ SET data_rate = EXCLUDED.data_rate, sync_interval_s = EXCLUDED.sync_interval_s;
 - `sync_interval_s` is 0 (always online) or 180 ... 14400 (4 h). A `CHECK`
   constraint rejects anything else. The device turns 1 ... 179 into 0 and clamps
   to 4 h, so only these values mean what they say.
+- `fan` is `off` or `on` (`CHECK`): the fan output on `IO_16` of the SL23
+  connector.
 - A device without a row keeps the settings it has.
 
 **Send a command.** `UPDATE devices SET command = 'Reboot' WHERE id = ...`.
@@ -127,6 +129,7 @@ Operational settings per device (current state, no history). Deleted along with 
 | `device_id` | `text` | no | Device the settings belong to; FK to devices.id |
 | `data_rate` | `text` | no | Measurement data rate: _1sps, _1spm, _6sph, _2sph or _1sph (samples per second/minute/hour) |
 | `sync_interval_s` | `integer` | no | Maximum interval between status updates, seconds: 0 (always online) or 180 ... 14400 (4 h) |
+| `fan` | `text` | no | Fan output on the SL23 connector: off or on |
 
 - `PRIMARY KEY (device_id)`
 - `FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE`

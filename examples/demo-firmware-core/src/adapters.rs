@@ -6,11 +6,13 @@ impl From<ProtocolSettings> for Settings {
         let ProtocolSettings {
             data_rate,
             sync_interval_s,
+            fan,
             hash,
         } = s;
         Self {
             data_rate,
             sync_interval_s,
+            fan,
             hash,
         }
     }

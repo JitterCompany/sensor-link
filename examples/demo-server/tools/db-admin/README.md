@@ -3,7 +3,7 @@
 Local-only web page for the demo-server database:
 
 - list devices and firmware images
-- set the sync interval and data rate (`device_settings`)
+- set the sync interval, data rate and fan (`device_settings`)
 - queue a command: Start, Stop, Reboot or Blink (`devices.command`)
 - assign a firmware update (`devices.marked_for_update`)
 - plot a device's `measurement_data`, with its power (VBUS × IBUS) and the
@@ -95,14 +95,16 @@ Any free local port works in place of the first 8090.
 
 Tick devices in the devices table first. Every applier acts on that selection.
 
-**Sync interval and data rate.** Enter a whole number of seconds and press
-**Apply sync interval**, or pick a data rate and press **Apply data rate**.
+**Sync interval, data rate and fan.** Enter a whole number of seconds and press
+**Apply sync interval**, pick a data rate and press **Apply data rate**, or
+pick off or on and press **Apply fan**. The fan is the output on `IO_16` of
+the SL23 connector.
 
 - The sync interval must be 0 (always online) or 180 ... 14400 s (4 h), the
   same bounds as the `CHECK` on the column.
 - A device without a `device_settings` row gets one. The column you did not
   set takes its column default, which matches the protocol default:
-  `_1spm` and 900 s.
+  `_1spm`, 900 s and fan off.
 - No push is needed. The server hashes the stored settings at every sync and
   sends them when the hash differs from what the device reports.
 - The *Settings* column shows *pending* until the device echoes the hash of
@@ -146,4 +148,5 @@ the devices table.
 | `POST /api/assign` | `{ device_ids: [...], firmware_id: "…" \| null }` → `{ updated: N }` |
 | `POST /api/sync-interval` | `{ device_ids: [...], sync_interval_s: N }` → `{ updated: N }`, `N` is 0 or in `180 … 14400` |
 | `POST /api/data-rate` | `{ device_ids: [...], data_rate: "_1spm" }` → `{ updated: N }` |
+| `POST /api/fan` | `{ device_ids: [...], fan: "off" \| "on" }` → `{ updated: N }` |
 | `POST /api/command` | `{ device_ids: [...], command: "Start" \| "Stop" \| "Reboot" \| "Blink" }` → `{ updated: N }` |

@@ -3,7 +3,7 @@
 //! All settings that are not concerned with the measurement configuration.
 //!
 
-use demo_protocol::settings::{DataRate, Settings as ProtocolSettings};
+use demo_protocol::settings::{DataRate, FanMode, Settings as ProtocolSettings};
 
 use crate::utils::num::force_clamped;
 
@@ -18,6 +18,7 @@ pub const SYNC_INTERVAL_ZERO_SEC: i32 = 180;
 pub struct Settings {
     pub data_rate: DataRate,
     pub sync_interval_s: i32,
+    pub fan: FanMode,
     pub hash: u64,
 }
 
@@ -26,6 +27,7 @@ impl Default for Settings {
         Self {
             data_rate: Default::default(),
             sync_interval_s: 900,
+            fan: FanMode::Off,
             hash: 0,
         }
     }
@@ -71,6 +73,7 @@ mod test {
         settings::Settings {
             data_rate: Default::default(),
             sync_interval_s,
+            fan: Default::default(),
             hash: u64::MAX,
         }
     }

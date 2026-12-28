@@ -530,8 +530,8 @@ where
     }
 
     /// Find out if RTS/CTS silenced the module: it does not answer with flow control
-    /// on, and does once the host turns it off. Flow control then stays off until the
-    /// MCU restarts. Without this check every reconnect would end in the same silence.
+    /// on, and does without it. Flow control then stays off until the MCU restarts.
+    /// Without this check every reconnect would end in the same silence.
     ///
     /// Call before `AT+QPOWD`: a module that is off answers in neither state.
     async fn check_flow_control(&mut self) {
@@ -542,16 +542,19 @@ where
 
         self.uart.set_flow_control(false);
         self.flow_control = FlowControlState::Off;
-        if !self.answers(FLOW_CONTROL_AT_ATTEMPTS).await {
+        let host_side = self.answers(FLOW_CONTROL_AT_ATTEMPTS).await;
+        // RTS only holds back what the module sends, so it can still read this. That helps
+        // if the line is broken, and stays deasserted for the module in both host states.
+        if let Err(err) = self.client.send(&set_flow_control(FlowControl::None)).await {
+            log::warn!(target: "quectel", "AT+IFC=0,0 failed: {err:?}");
+        }
+        if !host_side && !self.answers(FLOW_CONTROL_AT_ATTEMPTS).await {
             log::warn!(target: "quectel", "No answer, with or without RTS/CTS");
             return;
         }
 
         log::error!(target: "quectel", "Module only answers without RTS/CTS: flow control stays off");
         self.flow_control = FlowControlState::Failed;
-        if let Err(err) = self.client.send(&set_flow_control(FlowControl::None)).await {
-            log::warn!(target: "quectel", "AT+IFC=0,0 failed: {err:?}");
-        }
     }
 
     /// Whether the module answers one of `attempts` times `AT`

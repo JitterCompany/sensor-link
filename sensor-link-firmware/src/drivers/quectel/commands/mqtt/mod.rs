@@ -272,17 +272,18 @@ pub struct Receive {
     pub recv_id: Option<u8>,
 }
 
+/// `+QMTRECV: <client_idx>,<msg_id>,"<topic>",<len>,`. Returns the digits of `<len>`;
+/// the quoted payload follows.
+pub(super) fn receive_header(line: &[u8]) -> IResult<&[u8], &[u8]> {
+    let (i, _) = tuple((tag("+QMTRECV: "), digit1, tag(","), digit1, tag(",\"")))(line)?;
+    let (i, _topic) = take_until("\",")(i)?;
+    let (i, (_, len, _)) = tuple((tag("\","), digit1, tag(",")))(i)?;
+    Ok((i, len))
+}
+
 /// `LengthDelimited` panics on a payload shorter than its announced length, so check first.
 fn parse_receive(response: &[u8]) -> Result<urc::MQTTReceive, ()> {
-    #[allow(clippy::type_complexity)]
-    fn payload_len(i: &[u8]) -> IResult<&[u8], &[u8]> {
-        let (i, _) = tuple((tag("+QMTRECV: "), digit1, tag(","), digit1, tag(",\"")))(i)?;
-        let (i, _topic) = take_until("\",")(i)?;
-        let (i, (_, len, _)) = tuple((tag("\","), digit1, tag(",")))(i)?;
-        Ok((i, len))
-    }
-
-    let (payload, len) = payload_len(response).map_err(|_| ())?;
+    let (payload, len) = receive_header(response).map_err(|_| ())?;
     let len: usize = core::str::from_utf8(len)
         .map_err(|_| ())?
         .parse()

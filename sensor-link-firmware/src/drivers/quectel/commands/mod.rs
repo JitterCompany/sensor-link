@@ -21,6 +21,14 @@ use atat::{
     digest::ParseError,
     DefaultDigester,
 };
+use nom::{
+    branch::alt,
+    bytes::complete::tag,
+    character::complete::{digit1, line_ending},
+    combinator::map,
+    sequence::tuple,
+    IResult,
+};
 
 #[derive(Debug, Clone, AtatResp)]
 pub struct NoResponse;
@@ -173,18 +181,71 @@ impl atat::Parser for Urc {
 
 /// The digester for a Quectel module's output.
 pub fn digester() -> DefaultDigester<Urc> {
-    DefaultDigester::new().with_custom_prompt(data_prompt)
+    DefaultDigester::new()
+        .with_custom_success(sized_response)
+        .with_custom_prompt(data_prompt)
+}
+
+/// Matches a response that announces its number of data bytes, and takes exactly those.
+///
+/// atat's generic match ends the response at the first `OK` line, also one in the data,
+/// and trims whitespace that belongs to the data. If bytes got lost, this stays
+/// `Incomplete`: the reader then drops the partial response.
+fn sized_response(buf: &[u8]) -> Result<(&[u8], usize), ParseError> {
+    const END: [&[u8]; 2] = [b"\r\nOK\r\n", b"\r\n\r\nOK\r\n"];
+
+    // Something the driver does not know, such as `+QUSIM: 1`, can still be in front
+    let is_start =
+        |line: &[u8]| line.starts_with(b"\r\nCONNECT ") || line.starts_with(b"\r\n+QMTRECV: ");
+    let start = (0..buf.len())
+        .find(|&i| is_start(&buf[i..]))
+        .ok_or(ParseError::NoMatch)?
+        + b"\r\n".len();
+    let (data, len) = data_header(&buf[start..]).map_err(|_| ParseError::NoMatch)?;
+
+    let end = (buf.len() - data.len())
+        .checked_add(len)
+        .ok_or(ParseError::Incomplete)?;
+    let after = buf.get(end..).ok_or(ParseError::Incomplete)?;
+    if let Some(ok) = END.iter().find(|ok| after.starts_with(ok)) {
+        Ok((&buf[start..end], end + ok.len()))
+    } else if END.iter().any(|ok| ok.starts_with(after)) {
+        Err(ParseError::Incomplete)
+    } else {
+        Err(ParseError::NoMatch)
+    }
+}
+
+/// The header of a [`sized_response`]. Returns the number of bytes that follow it,
+/// including the quotes around an MQTT payload.
+fn data_header(line: &[u8]) -> IResult<&[u8], usize> {
+    let file = map(
+        tuple((tag("CONNECT "), digit1, line_ending)),
+        |(_, len, _)| number(len),
+    );
+    let message = map(mqtt::receive_header, |len| {
+        number(len).saturating_add(b"\"\"".len())
+    });
+    alt((file, message))(line)
+}
+
+/// Too large for a `usize` is also too large for any buffer
+fn number(digits: &[u8]) -> usize {
+    core::str::from_utf8(digits)
+        .ok()
+        .and_then(|digits| digits.parse().ok())
+        .unwrap_or(usize::MAX)
 }
 
 /// Matches the `>` with which a module asks for data: on a line of its own.
 ///
 /// atat's generic match also takes a buffer that merely ends in `>` or `@`. A UART read
 /// can end on such a byte of a payload, and the rest of the response is then lost.
-/// `Incomplete` keeps the generic match from running.
+/// `Incomplete` keeps the generic match from running. A `>` line inside the data does
+/// not get here: [`sized_response`] is still incomplete then.
 fn data_prompt(buf: &[u8]) -> Result<(u8, usize), ParseError> {
-    let is_read_response = buf.starts_with(b"\r\n+QMTRECV:") || buf.starts_with(b"\r\nCONNECT ");
     match buf.trim_ascii_end() {
-        [.., b'\n', b'>'] | [b'>'] if !is_read_response => Ok((b'>', buf.len())),
+        [.., b'\n', b'>'] | [b'>'] => Ok((b'>', buf.len())),
         [.., b'>' | b'@'] => Err(ParseError::Incomplete),
         _ => Err(ParseError::NoMatch),
     }
@@ -503,11 +564,14 @@ mod read_boundaries {
 
     #[test]
     fn message_survives_any_split() {
-        let payloads: [&[u8]; 5] = [
+        let payloads: [&[u8]; 8] = [
             b"abc>def@ghi",
             b">",
             b"line\r\n> quoted\r\n@ \"x\", y",
             b"@@>> \r\n",
+            b"a\r\nOK\r\nb",
+            b"a\r\nERROR\r\n",
+            b" \r\n",
             &[0x3e, 0x40, 0x00, 0xff, 0x0d, 0x0a, 0x3e, 0x20],
         ];
         for payload in payloads {
@@ -568,15 +632,73 @@ mod read_boundaries {
         assert_eq!(refused.response, Some(Response::CmeError(3)));
     }
 
-    /// Bytes got lost, or the payload holds an `OK` line: an error, not a panic.
+    fn file_response(content: &[u8]) -> Vec<u8> {
+        let mut output = format!("\r\nCONNECT {}\r\n", content.len()).into_bytes();
+        output.extend(content);
+        output.extend(b"\r\nOK\r\n");
+        output
+    }
+
     #[test]
-    fn short_message_is_an_error() {
-        for output in [
-            message_response(b"a\r\nOK\r\nb"),
-            b"\r\n+QMTRECV: 1,7,\"t/cmd\",20,\"short\"\r\n\r\nOK\r\n".to_vec(),
-        ] {
-            let result = receive(&[&output]).parse(&RECEIVE);
-            assert!(matches!(result, Err(Error::Parse)), "{result:?}");
+    fn file_content_is_exact() {
+        let contents: [&[u8]; 9] = [
+            b"-----END CERTIFICATE-----\n",
+            b"text   ",
+            b"two lines\r\n\r\n",
+            b" \t\r\n",
+            b"\r\n",
+            b"\n leading",
+            b"a\r\nOK\r\nb",
+            b"a\r\nERROR\r\nb",
+            b"",
+        ];
+        for content in contents {
+            let output = file_response(content);
+            let cmd = file::Read {
+                handle: 1,
+                len: 100,
+            };
+            for cut in 0..=output.len() {
+                let (first, second) = output.split_at(cut);
+                let read = receive(&[first, second]).parse(&cmd).unwrap();
+                assert_eq!(read.bytes.as_slice(), content);
+            }
         }
+    }
+
+    #[test]
+    fn unknown_line_in_front_of_a_response() {
+        let mut output = b"\r\n+QUSIM: 1\r\n".to_vec();
+        output.extend(message_response(b"on"));
+        let message = receive(&[&output]).parse(&RECEIVE).unwrap();
+        assert_eq!(message.payload.bytes.as_slice(), b"on");
+    }
+
+    #[test]
+    fn huge_length_is_incomplete() {
+        for len in [format!("{}", usize::MAX), format!("{}0", usize::MAX)] {
+            for output in [
+                format!("\r\nCONNECT {len}\r\nabcd\r\nOK\r\n"),
+                format!("\r\n+QMTRECV: 1,7,\"t/cmd\",{len},\"abcd\"\r\n\r\nOK\r\n"),
+            ] {
+                let result = sized_response(output.as_bytes());
+                assert!(matches!(result, Err(ParseError::Incomplete)), "{output:?}");
+            }
+        }
+    }
+
+    /// Bytes got lost. No response, until later output shows that the length is wrong.
+    #[test]
+    fn short_response_is_never_taken_as_complete() {
+        let short_file = b"\r\nCONNECT 9\r\nshort\r\nOK\r\n".as_slice();
+        assert!(receive(&[short_file]).response.is_none());
+        let read = file::Read { handle: 1, len: 9 };
+        let result = receive(&[short_file, short_file]).parse(&read);
+        assert!(matches!(result, Err(Error::Parse)), "{result:?}");
+
+        let short_message = b"\r\n+QMTRECV: 1,7,\"t/cmd\",20,\"short\"\r\n\r\nOK\r\n".as_slice();
+        assert!(receive(&[short_message]).response.is_none());
+        let result = receive(&[short_message, short_message]).parse(&RECEIVE);
+        assert!(matches!(result, Err(Error::Parse)), "{result:?}");
     }
 }

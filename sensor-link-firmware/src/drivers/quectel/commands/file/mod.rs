@@ -105,17 +105,13 @@ fn parse_read(bytes: &[u8]) -> Result<FileRead, ()> {
         .map_err(|_| ())
         .and_then(|s| s.parse::<usize>().map_err(|_| ()))?;
 
-    let bytes = &leftover_bytes[..size.min(leftover_bytes.len())];
-
-    if leftover_bytes.len() + 1 >= size {
-        Ok(FileRead {
-            bytes: Bytes::from_slice(bytes).map_err(|_| ())?,
-        })
-    } else {
-        // If the length difference is 1 we assume it is a newline at the end of the line.
-        // If the difference is more something else went wrong.
-        Err(())
+    // Too few or too many: bytes got lost, and the modem's file pointer has moved on
+    if leftover_bytes.len() != size {
+        return Err(());
     }
+    Ok(FileRead {
+        bytes: Bytes::from_slice(leftover_bytes).map_err(|_| ())?,
+    })
 }
 
 #[derive(Debug, Clone, AtatCmd)]

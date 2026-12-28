@@ -52,6 +52,14 @@ impl ConfigRecvMode {
     }
 }
 
+/// Seconds the module waits for the answer to one MQTT packet. Quectel's default, see
+/// `AT+QMTCFG="timeout"`.
+pub const PACKET_TIMEOUT_S: u8 = 5;
+/// Times the module sends a packet that needs an acknowledgement. Quectel's default.
+pub const PACKET_TRIES: u8 = 3;
+/// Added to the module's own timeouts, so that its result arrives before the driver gives up
+pub const RESULT_MARGIN_MS: u32 = 5_000;
+
 #[derive(Debug, Clone, AtatCmd)]
 #[at_cmd("+QMTCFG", NoResponse, timeout_ms = 1000, termination = "\r")]
 pub struct ConfigSSL {

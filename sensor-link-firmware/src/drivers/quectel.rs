@@ -79,6 +79,11 @@ const HTTP_RSP_TIME_S: u16 = 30;
 /// handshake ends within the GET instead of outlasting our waits.
 const HTTP_NEGOTIATE_TIME_S: u16 = 20;
 
+/// Seconds the modem may spend on the TLS handshake with the broker (default 300). Shorter
+/// than the wait for `+QMTOPEN`, so the modem reports a stuck handshake before we give up.
+const MQTT_NEGOTIATE_TIME_S: u16 = 60;
+
+const _: () = assert!(MQTT_NEGOTIATE_TIME_S as u32 * 1000 < UrcVariant::MQTTOpen.timeout());
 const _: () = assert!(HTTP_NEGOTIATE_TIME_S < HTTP_RSP_TIME_S);
 const _: () =
     assert!(<http::GETWithHeader as atat::AtatCmd>::MAX_TIMEOUT_MS > HTTP_RSP_TIME_S as u32 * 1000);
@@ -1840,6 +1845,9 @@ where
         self.client.send(&cmd).await.map_err(Error::Client)?;
         // AT+QSSLCFG="ignorelocaltime",2,1
         let cmd = ssl::SSLCFG::ignorelocaltime(TLS_CONTEXT, 1);
+        self.client.send(&cmd).await.map_err(Error::Client)?;
+        // AT+QSSLCFG="negotiatetime",2,60
+        let cmd = ssl::SSLCFG::negotiatetime(TLS_CONTEXT, MQTT_NEGOTIATE_TIME_S);
         self.client.send(&cmd).await.map_err(Error::Client)?;
 
         Ok(())

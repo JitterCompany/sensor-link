@@ -1468,9 +1468,6 @@ where
         let cmd = mqtt::ConfigRecvMode::new(MQTT_CONTEXT, 1, Some(1));
         self.client.send(&cmd).await.map_err(Error::Client)?;
 
-        let cmd = mqtt::ConfigTimeout::new(MQTT_CONTEXT);
-        self.client.send(&cmd).await.map_err(Error::Client)?;
-
         if self.config.use_tls {
             self.setup_tls().await?;
         }

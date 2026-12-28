@@ -16,7 +16,7 @@ use crate::{
     meta::DeviceMetaDataProvider,
     monotonic_time::{self, delay_ms, traits::MonotonicTime, FutureTimeout},
     serialize::Sendable,
-    utils::select::{select3, Select3},
+    utils::select::{select2, select3, Select2, Select3},
 };
 
 use super::{NetworkAction, NetworkActionNotifyReader, NetworkStatus, ReceiveChannel, SendChannel};
@@ -187,8 +187,25 @@ struct State<U> {
 
     // Message pending for upload
     pending_upload: Option<Confirmable<U>>,
+
+    // Disconnect is treated as a hint: once set, drain action_list + background
+    // channels (NOT upload_r) and exit only when everything in-flight is gone.
+    // If the connection is lost before that, there is no reconnect.
+    disconnect_requested: bool,
 }
 
+/// Keeps the network connection open, and handles actions and uploads over it.
+///
+/// Returns after a final [`NetworkSignal::Disconnected`], or after a
+/// [`NetworkSignal::ConnectFailed`] when it gives up.
+///
+/// [`NetworkAction::Disconnect`] also ends the task while it is not connected:
+/// before the first connect, during the retry delay, or once a running connect
+/// attempt has failed. A request left over from an earlier session counts too, so
+/// call [`clear_pending_disconnect`](super::NetworkActionNotifyWriter::clear_pending_disconnect)
+/// before starting this task. An upload that still waits for a retry is dropped
+/// unconfirmed: the dispatch store then offers it again, but an upload without a
+/// confirm handle is lost.
 pub async fn network_task<
     SignalTx: SendChannel<C::Signal>,
     ActionList: NetworkActionNotifyReader<C::Status>,
@@ -211,7 +228,14 @@ pub async fn network_task<
     let mut state = State {
         timeout_s: DEFAULT_TIMEOUT_S,
         pending_upload: None,
+        disconnect_requested: false,
     };
+
+    if action_list.take_disconnect().await {
+        signal_final_disconnect(signal_queue).await;
+        return;
+    }
+
     let mut offline_since = Some(monotonic_time::now());
     let mut next_retry_sec = MIN_RETRY_DELAY_SEC;
 
@@ -274,6 +298,11 @@ pub async fn network_task<
             }
         };
 
+        if action_list.take_disconnect().await || state.disconnect_requested {
+            signal_final_disconnect(signal_queue).await;
+            return;
+        }
+
         let mut will_retry = match offline_since {
             None => {
                 offline_since = Some(monotonic_time::now());
@@ -289,13 +318,7 @@ pub async fn network_task<
         let sig = match disconnect_reason {
             // Send disconnect signal and exit
             DisconnectReason::Success => {
-                log::info!("Succesfully disconnected: done!");
-                signal_queue
-                    .send(
-                        Signal::Network(NetworkSignal::Disconnected(DisconnectInfo::Final)).into(),
-                    )
-                    .await
-                    .ok();
+                signal_final_disconnect(signal_queue).await;
                 return;
             }
 
@@ -320,7 +343,18 @@ pub async fn network_task<
         }
 
         log::info!("Retrying after {next_retry_sec} sec...");
-        delay_ms(next_retry_sec * 1000).await;
+        match select2(
+            action_list.wait_disconnect(),
+            delay_ms(next_retry_sec * 1000),
+        )
+        .await
+        {
+            Select2::A(()) => {
+                signal_final_disconnect(signal_queue).await;
+                return;
+            }
+            Select2::B(()) => {}
+        }
 
         // exponential backoff for next retry
         next_retry_sec *= 2;
@@ -328,6 +362,15 @@ pub async fn network_task<
             next_retry_sec = RETRY_TIMEOUT_SEC;
         }
     }
+}
+
+/// Report an intended disconnect. The network task ends after this.
+async fn signal_final_disconnect<S: From<Signal>>(signal_queue: &mut impl SendChannel<S>) {
+    log::info!("Succesfully disconnected: done!");
+    signal_queue
+        .send(Signal::Network(NetworkSignal::Disconnected(DisconnectInfo::Final)).into())
+        .await
+        .ok();
 }
 
 /// Handle the connection, assuming it is already open
@@ -349,10 +392,6 @@ async fn handle_connection<
 where
     P::DeviceType: Serialize,
 {
-    // Disconnect is treated as a hint: once set, drain action_list + background
-    // channels (NOT upload_r) and exit only when everything in-flight is gone.
-    let mut disconnect_pending = false;
-
     loop {
         let mut op = {
             // Upload still pending for retry
@@ -365,7 +404,7 @@ where
 
             // Disconnect hint received: drain remaining in-flight work without
             // consuming upload_r, then exit when nothing is left.
-            } else if disconnect_pending {
+            } else if state.disconnect_requested {
                 if let Some(action) = action_list.try_next_action() {
                     Op::Action(action)
                 } else if let Some(msg) = msg_qeue.try_recv_drain_only() {
@@ -415,7 +454,7 @@ where
             },
             Op::Action(NetworkAction::Disconnect) => {
                 log::info!(target: "Network", "Disconnect hint received; draining");
-                disconnect_pending = true;
+                state.disconnect_requested = true;
             }
             Op::Action(NetworkAction::SetTimeout(new_timeout)) => {
                 state.timeout_s = new_timeout.max(MINIMUM_TIMEOUT_S);
@@ -525,3 +564,6 @@ impl TryFrom<ClientEvent> for Signal {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

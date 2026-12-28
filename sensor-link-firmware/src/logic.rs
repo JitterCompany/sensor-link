@@ -154,4 +154,15 @@ pub trait NetworkActionNotifyWriter<S> {
 pub trait NetworkActionNotifyReader<S> {
     async fn next_action(&self) -> NetworkAction<S>;
     fn try_next_action(&self) -> Option<NetworkAction<S>>;
+
+    /// Take a pending [`NetworkAction::Disconnect`]: returns true if there was one.
+    ///
+    /// Leaves all other actions pending.
+    async fn take_disconnect(&self) -> bool;
+
+    /// Wait for a [`NetworkAction::Disconnect`] and take it.
+    ///
+    /// Leaves all other actions pending. Must be cancel-safe: the network task
+    /// drops this future when its retry delay ends first.
+    async fn wait_disconnect(&self);
 }

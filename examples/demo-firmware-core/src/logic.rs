@@ -201,6 +201,18 @@ where
         action_guard.next_action()
     }
 
+    /// Take a pending [NetworkAction::Disconnect], leaving other actions pending.
+    pub async fn take_disconnect(&self) -> bool {
+        self.inner.access().await.take_disconnect()
+    }
+
+    /// Wait for a [NetworkAction::Disconnect] and take it, leaving other actions pending.
+    pub async fn wait_disconnect(&self) {
+        while !self.take_disconnect().await {
+            self.notifier.await_change().await;
+        }
+    }
+
     /// Returns Err(()) if the network task is blocked
     #[allow(clippy::result_unit_err)] // matches NetworkActionNotifyWriter::set
     pub async fn set(&self, action: NetworkAction<S>) -> Result<(), ()> {
@@ -252,6 +264,16 @@ where
     fn try_next_action(&self) -> Option<NetworkAction<S>> {
         NetworkActionNotifier::<Change, A>::try_next_action(self)
     }
+
+    #[inline]
+    async fn take_disconnect(&self) -> bool {
+        NetworkActionNotifier::<Change, A>::take_disconnect(self).await
+    }
+
+    #[inline]
+    async fn wait_disconnect(&self) {
+        NetworkActionNotifier::<Change, A>::wait_disconnect(self).await
+    }
 }
 
 impl<S> Default for NetworkActionList<S> {
@@ -292,6 +314,15 @@ impl<S> NetworkActionList<S> {
             return Some(NetworkAction::SetTimeout(timeout));
         }
         None
+    }
+
+    /// Returns true if a disconnect was pending. Other actions stay pending.
+    pub fn take_disconnect(&mut self) -> bool {
+        let requested = core::mem::take(&mut self.disconnect);
+        if requested {
+            self.network_failure_timeout.clear();
+        }
+        requested
     }
 
     /// Returns true if the action was changed
@@ -414,3 +445,52 @@ where
 /// Cancel token to exit task
 #[derive(Debug, Copy, Clone)]
 pub struct Cancel;
+
+#[cfg(test)]
+mod tests {
+    use futures::FutureExt;
+    use sensor_link_firmware::utils::sync::{Arbiter, ChangeNotification};
+
+    use super::*;
+
+    fn notifier() -> NetworkActionNotifier<ChangeNotification, Arbiter<NetworkActionList<()>>> {
+        NetworkActionNotifier::new(
+            Arbiter::new(NetworkActionList::new()),
+            ChangeNotification::new(),
+        )
+    }
+
+    #[tokio::test]
+    async fn take_disconnect_keeps_other_actions() {
+        let actions = notifier();
+        actions.set(NetworkAction::Disconnect).await.unwrap();
+        actions.set(NetworkAction::SendDeviceInfo).await.unwrap();
+        actions.set(NetworkAction::SetTimeout(7)).await.unwrap();
+
+        assert!(actions.take_disconnect().await);
+        assert!(!actions.take_disconnect().await);
+        assert!(matches!(
+            actions.try_next_action(),
+            Some(NetworkAction::SendDeviceInfo)
+        ));
+        assert!(matches!(
+            actions.try_next_action(),
+            Some(NetworkAction::SetTimeout(7))
+        ));
+        assert!(actions.try_next_action().is_none());
+    }
+
+    #[tokio::test]
+    async fn wait_disconnect_ignores_other_actions() {
+        let actions = notifier();
+        actions.set(NetworkAction::DownloadUpdate).await.unwrap();
+        assert!(actions.wait_disconnect().now_or_never().is_none());
+
+        let ((), result) = tokio::join!(
+            actions.wait_disconnect(),
+            actions.set(NetworkAction::Disconnect)
+        );
+        result.unwrap();
+        assert!(actions.try_next_action().is_none());
+    }
+}

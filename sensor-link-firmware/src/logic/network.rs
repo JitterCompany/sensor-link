@@ -129,15 +129,16 @@ pub const CONNECTED_MARKER: &str = "sensor-link: mqtt connected";
 
 const MIN_RETRY_DELAY_SEC: u32 = 3;
 
-/// This is the absolute worst-case time it could take to connect to server,
-/// based on AT command timeout definitions. See issue #459
+/// Practical limit for one connect attempt, to catch a modem that hangs.
+/// Not the absolute worst case: the longest waits of all connect steps add up to more,
+/// but a modem that needs those is very unlikely to connect at all.
 const NETWORK_CONNECTING_TIMEOUT_SEC: u32 = 11 * 60;
 
 /// Network task gives up reconnects if continuously disconnected for longer than this
 const RETRY_TIMEOUT_SEC: u32 = 5 * 60;
 
 /// Network task should never take longer than this to handle NetworkActions
-/// This is a combination of the worst-case time to connect to the server + retry timeout
+/// This is the retry timeout + the limit for one last connect attempt
 pub const NETWORK_DISCONNECTED_TIMEOUT_MS: u32 =
     (RETRY_TIMEOUT_SEC + NETWORK_CONNECTING_TIMEOUT_SEC) * 1000;
 
@@ -230,11 +231,9 @@ pub async fn network_task<
                 DisconnectReason::NotConnected
             }
             None => {
-                // Timeout for the whole connect command is never expected.
-                // This would be a bug as either
-                // 1. NETWORK_CONNECTING_TIMEOUT_SEC is defined wrong (should be the sum of all sub steps)
-                // 2. modem hangs somehow
-                // in both conditions a retry without modem reset is unlikely
+                // Timeout for the whole connect command is not expected: the modem hangs somehow,
+                // or almost every connect step took its longest wait.
+                // In both conditions a retry without modem reset is unlikely to help
                 log::warn!("Network Connect Timeout");
                 // Disconnect to reset internal state
                 client.disconnect().await.ok();
